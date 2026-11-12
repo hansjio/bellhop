@@ -1,0 +1,26 @@
+{
+  "workerName": "Worker",
+  "workerCommand": "<worker-command-placeholder>",
+  "branchPrefix": "task/",
+  "worktreeRoot": ".worktrees",
+  "pythonTestCommand": "pytest",
+  "webDir": "web",
+  "webCheckCommands": [
+    "npm test",
+    "npx tsc --noEmit",
+    "npm run lint"
+  ],
+  "webInstallCommand": "npm ci --prefer-offline --no-audit --no-fund",
+  "protectedPathPattern": "^(AGENTS\\.md|CLAUDE\\.md|AGENT_STATUS\\.md|\\.codex/|\\.agents/|\\.gitignore|\\.ignore|package(-lock)?\\.json|tsconfig\\.json|requirements.*\\.txt|pyproject\\.toml)|(^|/)\\.env|\\.(db|sqlite)$",
+  "badPatterns": {
+    "check weakened (skip/xfail/only)": "pytest\\.mark\\.skip|pytest\\.skip\\(|xfail|\\b(it|test|describe)\\.(only|skip)\\(",
+    "type or lint check silenced": "ignoreBuildErrors|@ts-ignore|@ts-expect-error|eslint-disable|# type: ignore|# noqa",
+    "AI credit": "Co-Authored-By|Generated with",
+    "placeholder or invented value": "TODO|FIXME|placeholder value"
+  },
+  "maxRunning": 6,
+  "stallMinutes": 25,
+  "timeoutMinutes": 120,
+  "pollSeconds": 60,
+  "trustedWorkspacesJson": ""
+}
