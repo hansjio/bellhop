@@ -29,6 +29,12 @@ function Get-KitSettings {
         timeoutMinutes        = 120
         pollSeconds           = 60
         trustedWorkspacesJson = ''
+        defaultPrompt         = 'Read the task file .tmp/TASK.md in this folder and carry it out exactly, step by step.'
+        resumePrompt          = 'Read the task file .tmp/TASK.md in this folder. An earlier session started this task and was cut off before it finished. Its work is in this folder: look at git status, git diff and git log first. Keep what is correct, finish what is missing, run the checks the task names, commit, and write .tmp/REPORT.md as the task file describes.'
+        quotaLogGlob          = ''
+        quotaPattern          = ''
+        fullTestCommand       = 'pytest'
+        webBuildCommand       = ''
     }
 
     if (-not $SettingsPath) {
