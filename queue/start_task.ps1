@@ -3,7 +3,8 @@
 param(
     [Parameter(Mandatory = $true)][string]$Task,
     [string]$Model = '',
-    [string]$Root = ''
+    [string]$Root = '',
+    [switch]$Resume
 )
 
 $ErrorActionPreference = 'Stop'
@@ -59,12 +60,28 @@ if ($twPath -and (Test-Path $twPath)) {
     }
 }
 
+if ($Resume) {
+    & (Join-Path $queue 'close_window.ps1') -Task $Task -Root $Root
+    $prompt = if ($settings.resumePrompt) { $settings.resumePrompt } else {
+        'Read the task file .tmp/TASK.md in this folder. An earlier session started this task and was cut off before it finished. Its work is in this folder: look at git status, git diff and git log first. Keep what is correct, finish what is missing, run the checks the task names, commit, and write .tmp/REPORT.md as the task file describes.'
+    }
+} else {
+    $prompt = if ($settings.defaultPrompt) { $settings.defaultPrompt } else {
+        'Read the task file .tmp/TASK.md in this folder and carry it out exactly, step by step.'
+    }
+}
+
 $workerName = $settings.workerName
 $modelArg = if ($Model) { "--model '$Model' " } else { '' }
 $cmdLine = $settings.workerCommand
 if ($cmdLine) {
     if ($cmdLine -match '\{model\}') { $cmdLine = $cmdLine.Replace('{model}', $Model) }
     if ($cmdLine -match '\{modelArg\}') { $cmdLine = $cmdLine.Replace('{modelArg}', $modelArg) }
+    if ($cmdLine -match '\{prompt\}') {
+        $cmdLine = $cmdLine.Replace('{prompt}', $prompt)
+    } else {
+        $cmdLine = "$cmdLine '$prompt'"
+    }
 } else {
     $cmdLine = "Write-Host 'No workerCommand configured in kit.settings.json'"
 }

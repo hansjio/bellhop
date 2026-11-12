@@ -2,6 +2,7 @@
 #   exit 0 = every task in -Tasks and -Next wrote .tmp\REPORT.md
 #   exit 3 = at least one task looks stuck, or start_task failed
 #   exit 4 = time limit reached
+#   exit 5 = worker has no usage left
 param(
     [string[]]$Tasks = @(),
     [string[]]$Next = @(),
@@ -61,6 +62,31 @@ function Get-Fingerprint([string]$wt) {
     return "$head|$status|$stat"
 }
 
+function Sanitize-LogLine([string]$line) {
+    # Remove email addresses
+    $s = [regex]::Replace($line, '\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b', '')
+    # Remove key patterns
+    $s = [regex]::Replace($s, '\b(sk-[A-Za-z0-9_-]{10,}|key-[A-Za-z0-9_-]{10,}|AIza[0-9A-Za-z-_]{35})\b', '')
+    $s = [regex]::Replace($s, '(?i)(key|token|secret|password|bearer|auth)\s*[:=]\s*\S+', '')
+    $s = [regex]::Replace($s, '\b[A-Za-z0-9_-]{24,}\b', '')
+    $s = [regex]::Replace($s, '\s{2,}', ' ')
+    return $s.Trim()
+}
+
+$checkQuota = [bool]($settings.quotaLogGlob -and $settings.quotaPattern)
+$logOffsets = @{}
+
+if ($checkQuota) {
+    foreach ($t in $allExpected) {
+        $wt = Get-TaskWorktree -Task $t -Root $Root -Settings $settings
+        if (Test-Path $wt) {
+            Get-ChildItem -Path (Join-Path $wt $settings.quotaLogGlob) -File -ErrorAction SilentlyContinue | ForEach-Object {
+                $logOffsets[$_.FullName] = $_.Length
+            }
+        }
+    }
+}
+
 while ($true) {
     $now = Get-Date
     $done = @()
@@ -72,6 +98,36 @@ while ($true) {
         if (-not (Test-Path $wt)) {
             $stuck += "$t (no worktree: not started?)"
             continue
+        }
+
+        # Check worker log for quota exhaustion
+        if ($checkQuota) {
+            $logFiles = @(Get-ChildItem -Path (Join-Path $wt $settings.quotaLogGlob) -File -ErrorAction SilentlyContinue)
+            foreach ($f in $logFiles) {
+                $offset = if ($logOffsets.ContainsKey($f.FullName)) { $logOffsets[$f.FullName] } else { 0L }
+                $currentLen = $f.Length
+                if ($currentLen -gt $offset) {
+                    $fs = [System.IO.File]::Open($f.FullName, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+                    try {
+                        $fs.Seek($offset, [System.IO.SeekOrigin]::Begin) | Out-Null
+                        $bytesToRead = [int]($currentLen - $offset)
+                        $buffer = New-Object byte[] $bytesToRead
+                        $bytesRead = $fs.Read($buffer, 0, $bytesToRead)
+                        $newText = [System.Text.Encoding]::UTF8.GetString($buffer, 0, $bytesRead)
+                    } finally {
+                        $fs.Close()
+                    }
+                    $logOffsets[$f.FullName] = $offset + $bytesRead
+                    $newLines = $newText -split "`r?`n"
+                    foreach ($line in $newLines) {
+                        if ($line -match $settings.quotaPattern) {
+                            $sanitized = Sanitize-LogLine $line
+                            Write-Host $sanitized
+                            exit 5
+                        }
+                    }
+                }
+            }
         }
         $reportFile = Join-Path $wt '.tmp\REPORT.md'
         if (Test-Path $reportFile) {

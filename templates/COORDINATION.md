@@ -15,6 +15,8 @@ Conversations do not share memory. The repository is the shared memory: committe
 
 ## The loop
 
+A new project or a new area starts with discovery (`.codex/DISCOVERY.md`).
+
 1. **Specify.** The lead model writes a task file in `.agents/queue/tasks/`: header lines (`Allow`, `Pytest`, etc.) and decisions as numbered, checkable points.
 2. **Launch.** `.agents/queue/start_task.ps1 -Task <id>` creates the worktree and branch. After launching, start `watch_tasks.ps1 -Tasks <ids>` in the background and end the turn. The lead never waits or polls manually.
 3. **Implement.** The worker follows instructions, commits on its task branch, and writes `.tmp/REPORT.md` (at most 40 lines).
@@ -23,6 +25,13 @@ Conversations do not share memory. The repository is the shared memory: committe
 6. **Integrate.** Merge into the target branch, append to `docs/WORK_LOG.md`, and run `remove_task.ps1 -Task <id>`.
 
 Tasks running concurrently must never share a file. Up to 6 tasks may run at once.
+
+## Four rules for rounds and workers
+
+1. A report is a claim and is checked by a script before a round is pushed (`check_round.ps1`).
+2. The lead wakes once per round, not once per task.
+3. A worker that stops making progress is first checked for missing usage or a changed account before it is called stuck.
+4. Tests never send a real notification, and a real test message is sent only by the lead, announced first, clearly marked as a test.
 
 ## Review checklist (after the gate)
 

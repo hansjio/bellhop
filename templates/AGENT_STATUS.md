@@ -22,4 +22,8 @@ The one file a session reads first. Keep it short: update your row when starting
 
 **The one prompt to continue:** "Read `AGENT_STATUS.md` and continue."
 
+## Open questions for the owner
+
+At most three prioritized questions requiring clarification before dependent tasks are written.
+
 PROJECT: List ordered next tasks and pending checks below.

@@ -28,16 +28,34 @@ Leading models are expensive and rate-limited. Doing all file reading, coding, d
 4. **Gate & Review:** Run `review_task.ps1 -Task <id>` to verify tests, scope, and code cleanliness before the lead inspects the diff.
 5. **Integrate:** The lead merges approved work, logs attribution in `docs/WORK_LOG.md`, and runs `remove_task.ps1 -Task <id>`.
 
-## The four queue commands
+## Before building: discovery
 
-- `start_task.ps1 -Task <id>`: Creates a worktree and branch, opening a worker window on the task.
+Scope is discovered rather than guessed. Before writing the first task file of a project, and before any piece of work that alters user-facing behavior, the lead runs discovery using `discovery/DISCOVERY.md` (installed to `.codex/DISCOVERY.md`). The lead reads existing project documents first, then asks at most five focused questions in one round with recommended answers provided upfront. Decisions and assumptions are recorded directly into `docs/SCOPE.md`. When the lead identifies cleaner, cheaper alternatives or risks, it recommends them concisely before proceeding.
+
+## What is in each folder
+
+| Folder | Contents |
+|---|---|
+| `discovery/` | Discovery rules (`DISCOVERY.md`), question bank (`QUESTIONS.md`), and scope template (`SCOPE.md`) |
+| `queue/` | Task queue scripts (`start_task`, `watch_tasks`, `review_task`, `check_round`, `remove_task`, `close_window`), settings defaults, and templates |
+| `templates/` | Agent rules (`AGENTS.md`), coordination rules (`COORDINATION.md`), status board (`AGENT_STATUS.md`), and lead instructions (`CLAUDE.md`) |
+| `tests/` | Automated test suite verifying the kit scripts, installer, and rules |
+
+## Queue commands
+
+- `start_task.ps1 -Task <id> [-Resume]`: Creates a worktree and branch, opening a worker window on the task. Use `-Resume` to recover a cut-off session.
 - `review_task.ps1 -Task <id>`: Runs the automated gate checking scope, protected paths, bad patterns, and tests.
 - `watch_tasks.ps1 -Tasks <ids> [-Next <ids>]`: Monitors tasks, closes completed windows, starts queued tasks, and exits when done.
+- `check_round.ps1 -Commit <sha> [-Remove]`: Runs full tests and build checks in a clean detached worktree, checking for leftover files.
 - `remove_task.ps1 -Task <id>`: Closes the worker window, removes the worktree safely, and deletes merged branches.
 
 ## Changing workers and models
 
 Settings live in `.agents/queue/kit.settings.json`:
 - Set `workerName` to your worker tool's display name.
-- Set `workerCommand` to the command line that launches your worker on `.tmp/TASK.md`. Use `{model}` or `{modelArg}` placeholders to support model flags.
-- Adjust `worktreeRoot`, `pythonTestCommand`, `webDir`, or bad pattern checks to suit your project.
+- Set `workerCommand` to the command line that launches your worker on `.tmp/TASK.md`. Use `{prompt}`, `{model}`, or `{modelArg}` placeholders.
+- Adjust `worktreeRoot`, `pythonTestCommand`, `fullTestCommand`, `webDir`, or bad pattern checks to suit your project.
+
+## Not yet in the kit
+
+- The gate that checks a worker report against the facts (verifying claimed commits and test results automatically against git and runner outputs).
