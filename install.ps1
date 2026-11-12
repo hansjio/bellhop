@@ -66,6 +66,7 @@ $queueFiles = @(
     'start_task.ps1',
     'review_task.ps1',
     'watch_tasks.ps1',
+    'check_round.ps1',
     'remove_task.ps1',
     'close_window.ps1',
     'settings.ps1',
@@ -104,6 +105,31 @@ $srcTemplates = Join-Path $kitRoot 'templates'
 foreach ($t in $templates) {
     $srcFile = Join-Path $srcTemplates $t.Src
     $dstRel = $t.Dst
+    $dstFile = Join-Path $resolvedProject ($dstRel.Replace('/', '\'))
+
+    if (Test-Path -LiteralPath $dstFile) {
+        Write-Host "kept (already exists): $dstRel"
+    } else {
+        $parent = Split-Path -Parent $dstFile
+        if (-not (Test-Path -LiteralPath $parent)) {
+            New-Item -ItemType Directory -Force -Path $parent | Out-Null
+        }
+        Copy-Item -LiteralPath $srcFile -Destination $dstFile -Force
+        Write-Host "copied: $dstRel"
+    }
+}
+
+# 5. Discovery files: copy only when destination does not exist
+$discoveryFiles = @(
+    @{ Src = 'DISCOVERY.md'; Dst = '.codex/DISCOVERY.md' },
+    @{ Src = 'QUESTIONS.md'; Dst = '.codex/QUESTIONS.md' },
+    @{ Src = 'SCOPE.md';     Dst = 'docs/SCOPE.md' }
+)
+
+$srcDiscovery = Join-Path $kitRoot 'discovery'
+foreach ($d in $discoveryFiles) {
+    $srcFile = Join-Path $srcDiscovery $d.Src
+    $dstRel = $d.Dst
     $dstFile = Join-Path $resolvedProject ($dstRel.Replace('/', '\'))
 
     if (Test-Path -LiteralPath $dstFile) {

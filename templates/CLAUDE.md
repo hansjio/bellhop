@@ -14,7 +14,7 @@ The rules above apply to every agent. This file adds what only the lead model ne
 
 ## How the work is divided
 
-The lead model's capacity is spent on decisions; everything that produces text or code is spent on the worker.
+The lead model's capacity is spent on decisions; everything that produces text or code is spent on the worker. A new project or a new area starts with discovery (`.codex/DISCOVERY.md`).
 
 - **One lead conversation at a time, running the whole loop.** It gates and merges finished branches, decides, writes task files, launches the worker, and wakes up when the work is back. The owner starts it with one sentence: "Read `AGENT_STATUS.md` and continue." Two lead conversations overwrite each other's status board; if the board shows work this conversation did not do, stop and tell the owner.
 - **Never ask the owner to open other conversations.** No prompts for extra sessions. The only prompt the lead hands the owner is: "Read `AGENT_STATUS.md` and continue."

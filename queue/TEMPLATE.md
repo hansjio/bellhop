@@ -1,10 +1,12 @@
 # T00: short title (the outcome)
 
+<!-- - Scope: <the line of the scope file this task serves> -->
 - Web: no
 - Allow: path/one.py; path/two.py; tests/test_new_thing.py
 - Pytest: tests/test_new_thing.py tests/test_existing.py
 
-<!-- The three header lines above are read by start_task.ps1 and review_task.ps1.
+<!-- The header lines above are read by start_task.ps1 and review_task.ps1.
+     Scope: optional reference to the line in docs/SCOPE.md this task serves.
      Web: yes runs web checks during review and prepares dependencies if configured.
      Allow: every file the worker may change, separated by ";" ("*" allowed).
      Pytest: test files the review gate runs (leave empty for docs-only tasks). -->
