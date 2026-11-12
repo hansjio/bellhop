@@ -35,6 +35,9 @@ function Get-KitSettings {
         quotaPattern          = ''
         fullTestCommand       = 'pytest'
         webBuildCommand       = ''
+        leadModels            = @()
+        sensitiveAreas        = @()
+        workers               = @()
     }
 
     if (-not $SettingsPath) {
@@ -75,6 +78,12 @@ function Get-KitSettings {
                         $settings[$key] = $bp
                     } elseif ($key -eq 'webCheckCommands' -and $val) {
                         $settings[$key] = @($val | ForEach-Object { [string]$_ })
+                    } elseif ($key -eq 'sensitiveAreas' -and $val) {
+                        $settings[$key] = @($val | ForEach-Object { [string]$_ })
+                    } elseif ($key -eq 'leadModels' -and $val) {
+                        $settings[$key] = @($val)
+                    } elseif ($key -eq 'workers' -and $val) {
+                        $settings[$key] = @($val)
                     } else {
                         $settings[$key] = $val
                     }
@@ -86,6 +95,36 @@ function Get-KitSettings {
     }
 
     return [PSCustomObject]$settings
+}
+
+function Get-KitWorkers {
+    param(
+        [PSCustomObject]$Settings
+    )
+
+    $workers = @()
+    if ($Settings.workers -and @($Settings.workers).Count -gt 0) {
+        foreach ($w in $Settings.workers) {
+            $workers += [PSCustomObject][ordered]@{
+                name         = [string]$w.name
+                kind         = if ($w.kind) { [string]$w.kind } else { 'write' }
+                command      = if ($w.command) { [string]$w.command } else { '' }
+                quotaLogGlob = if ($w.quotaLogGlob) { [string]$w.quotaLogGlob } else { [string]$Settings.quotaLogGlob }
+                quotaPattern = if ($w.quotaPattern) { [string]$w.quotaPattern } else { [string]$Settings.quotaPattern }
+                note         = if ($w.note) { [string]$w.note } else { '' }
+            }
+        }
+    } else {
+        $workers += [PSCustomObject][ordered]@{
+            name         = if ($Settings.workerName) { [string]$Settings.workerName } else { 'Worker' }
+            kind         = 'write'
+            command      = if ($Settings.workerCommand) { [string]$Settings.workerCommand } else { '' }
+            quotaLogGlob = [string]$Settings.quotaLogGlob
+            quotaPattern = [string]$Settings.quotaPattern
+            note         = ''
+        }
+    }
+    return $workers
 }
 
 function Get-TaskWorktree {
