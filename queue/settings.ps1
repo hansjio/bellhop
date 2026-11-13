@@ -24,7 +24,7 @@ function Get-KitSettings {
             'AI credit'                          = 'Co-Authored-By|Generated with'
             'placeholder or invented value'      = 'TODO|FIXME|placeholder value'
         }
-        maxRunning            = 6
+        maxRunning            = 0
         stallMinutes          = 25
         timeoutMinutes        = 120
         pollSeconds           = 60

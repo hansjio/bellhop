@@ -285,8 +285,8 @@ while ($true) {
         exit 3
     }
 
-    # Start queued tasks from -Next if running < MaxRunning
-    while ($running.Count -lt $MaxRunning -and $nextQueue.Count -gt 0) {
+    # Start queued tasks from -Next if running < MaxRunning (0 or less: no cap)
+    while (($MaxRunning -le 0 -or $running.Count -lt $MaxRunning) -and $nextQueue.Count -gt 0) {
         $nextId = $nextQueue.Dequeue()
         $startScript = Join-Path $queue 'start_task.ps1'
         $startParams = @{ Task = $nextId }

@@ -25,7 +25,14 @@ A new project or a new area starts with discovery (`.codex/DISCOVERY.md`).
 5. **Review.** The lead model reads the report and gate summary. Diff is read only for critical changes or sensitive areas. Small defects (few lines) are fixed in the merge; larger issues go back to the worker once, then to the rescue model.
 6. **Integrate.** Merge into the target branch, append to `docs/WORK_LOG.md`, and run `remove_task.ps1 -Task <id>`.
 
-Tasks running concurrently must never share a file. Up to 6 tasks may run at once.
+**There is no fixed number of workers, whichever model leads.** Launch every task whose files are free. The only limits:
+
+1. Tasks running at the same time never change the same file (one writer per file). Declare each task's files in its `Allow` line so overlap is visible before launch.
+2. A task that needs another task's result waits until that one is merged.
+3. The lead's review keeps up: when finished branches wait unreviewed, launch fewer, not more.
+4. The machine stays responsive for anything else it runs (for example a live system the project operates).
+
+Tasks in the same area (for example two engine tasks, or two front-end tasks) may run together when their files are disjoint. Reviews, research, documents and new-file tasks are the easiest to add beside code tasks. If test suites stall or interfere when several run at once, that is a defect in the tests (shared state, network access, shared locks), not a reason for a worker cap: fix it with a task, and until then run the lead's final check with a stall timeout and rerun it when workers finish.
 
 ## Four rules for rounds and workers
 

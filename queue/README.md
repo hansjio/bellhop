@@ -54,7 +54,7 @@ When `watch_tasks.ps1` detects quota exhaustion (exit code 5), it outputs the ta
 - `quotaPattern`: Regex matching log messages indicating depleted worker quota.
 - `protectedPathPattern`: Regex matching paths that tasks may not touch unless explicitly allowed.
 - `badPatterns`: Map of descriptive labels to regex patterns forbidden in diff additions.
-- `maxRunning`: Maximum number of concurrent tasks allowed to run simultaneously.
+- `maxRunning`: Optional cap on tasks the watcher starts from `-Next` while others run. `0` (the default) means no cap: every queued task starts as soon as it is listed. The real limit is that running tasks never share a file (see `templates/COORDINATION.md`); set a number only to protect a slow machine.
 - `stallMinutes`: Minutes of inactivity before a running task is marked stuck.
 - `timeoutMinutes`: Maximum duration in minutes before watch_tasks times out.
 - `pollSeconds`: Interval in seconds between watcher status checks.
