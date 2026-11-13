@@ -14,6 +14,9 @@ You are working alone in your own git worktree and branch (named in the window t
 - Run tests using the test runner configured for this project.
 - Commit on your branch in small coherent commits with plain messages. No AI credit of any kind. Do not push, merge or rebase.
 
+## Search tasks
+For questions answered from outside sources, the report lists every claim on its own line followed by its source address and the date it was read; a claim without a source is written under UNSURE.
+
 ## When you finish
 Write `.tmp/REPORT.md` in exactly this form, 40 lines at most, plain text, no file links:
 

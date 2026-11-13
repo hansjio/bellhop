@@ -6,9 +6,10 @@ The one file a session reads first. Keep it short: update your row when starting
 
 | Role | Tool / model | Status | Checked |
 |---|---|---|---|
-| Lead model | | Active | |
+| Design | | Active | |
+| Routine | | Standby | |
+| Rescue | | Standby | |
 | Worker | | Available | |
-| Rescue model | | Standby | |
 
 ## Running now
 
@@ -17,6 +18,8 @@ The one file a session reads first. Keep it short: update your row when starting
 | | | | |
 
 ## Next
+
+Next lead conversation: design | routine (reason: project initialized or design needed)
 
 **How this project is run:** One lead conversation at a time. It decides, writes task files, launches workers, starts `watch_tasks.ps1` in the background, gates, and merges. The owner opens no other conversations and pastes no other prompts.
 

@@ -15,6 +15,7 @@ if (-not $Root) {
 
 . (Join-Path $queue 'settings.ps1')
 $settings = Get-KitSettings -Root $Root
+$allWorkers = @(Get-KitWorkers -Settings $settings)
 
 $id = $Task.ToLower()
 $branch = "$($settings.branchPrefix)$id"
@@ -30,6 +31,32 @@ function Get-Header([string]$name) {
 $allow = @((Get-Header 'Allow') -split ';' | ForEach-Object { $_.Trim().Replace('\', '/') } | Where-Object { $_ })
 $pytestFiles = Get-Header 'Pytest'
 $isWeb = (Get-Header 'Web') -match '^yes'
+$workerHeader = Get-Header 'Worker'
+
+# Determine worker kind
+$workerKind = 'write'
+if ($workerHeader) {
+    if ($workerHeader -match '^(?i)(write|search|manual)$') {
+        $workerKind = $workerHeader.ToLower()
+    } else {
+        foreach ($w in $allWorkers) {
+            if ($w.name -ieq $workerHeader) {
+                $workerKind = $w.kind.ToLower()
+                break
+            }
+        }
+    }
+}
+$workerJsonPath = Join-Path $wt '.tmp\worker.json'
+if (Test-Path $workerJsonPath) {
+    try {
+        $wj = Get-Content -LiteralPath $workerJsonPath -Raw | ConvertFrom-Json
+        if ($wj.kind) { $workerKind = $wj.kind.ToLower() }
+    } catch {}
+}
+if ($workerKind -ne 'manual' -and (Test-Path (Join-Path $wt '.tmp\QUESTION.md'))) {
+    $workerKind = 'manual'
+}
 
 $flags = New-Object System.Collections.Generic.List[string]
 function Add-Flag([string]$msg) { $script:flags.Add($msg) | Out-Null }
@@ -44,7 +71,7 @@ $files = @(git diff --name-only "$base..$branch")
 Write-Host "== $Task  branch $branch  base $($base.Substring(0,7))  commits $($commits.Count)  files $($files.Count)"
 $commits | ForEach-Object { Write-Host "   $_" }
 git diff --stat "$base..$branch" | Select-Object -Last 1 | ForEach-Object { Write-Host "  $_" }
-if ($commits.Count -eq 0) { Add-Flag 'No commits on the branch (work not committed or not started).' }
+if ($commits.Count -eq 0 -and $workerKind -ne 'manual') { Add-Flag 'No commits on the branch (work not committed or not started).' }
 
 # 1. Scope: every changed file must match the task's Allow list
 foreach ($f in $files) {
@@ -90,15 +117,75 @@ if ($msgs -match 'Co-Authored-By|Generated with') { Add-Flag 'A commit message c
 if (Test-Path $wt) {
     $dirty = @(git -C $wt status --porcelain)
     if ($dirty.Count -gt 0) { Add-Flag "Uncommitted changes left in the worktree: $(($dirty | Select-Object -First 4) -join '; ')" }
-    $report = Join-Path $wt '.tmp\REPORT.md'
-    if (-not (Test-Path $report)) { Add-Flag 'No .tmp\REPORT.md (task may still be running).' }
-    else {
-        $r = Get-Content $report -Raw
-        if ($r -notmatch '(?i)BEGIN\s+.*\s+REPORT' -or $r -notmatch '(?i)END\s+.*\s+REPORT') { Add-Flag 'Report markers missing.' }
-        $status = [regex]::Match($r, 'STATUS:\s*(\w+)').Groups[1].Value
-        Write-Host "  report status: $status"
-        if ($status -and $status -ne 'DONE') { Add-Flag "Report status is $status." }
-        if ($r -cmatch '(?m)^- \d+: FAIL') { Add-Flag 'The report lists a failed criterion.' }
+
+    if ($workerKind -eq 'manual') {
+        $answer = Join-Path $wt '.tmp\ANSWER.md'
+        if (-not (Test-Path $answer)) {
+            Add-Flag 'No .tmp\ANSWER.md (manual task may still be running).'
+        } else {
+            $answerLines = Get-Content $answer
+            $inUnsure = $false
+            foreach ($line in $answerLines) {
+                $tLine = $line.Trim()
+                if (-not $tLine) { continue }
+                if ($tLine -match '(?i)^#+\s*unsure' -or $tLine -match '(?i)^unsure:') {
+                    $inUnsure = $true
+                    continue
+                }
+                if ($tLine -match '^#') { continue }
+                if (-not $inUnsure) {
+                    if ($tLine -notmatch '(?i)(https?://|www\.|source\b)') {
+                        Add-Flag "Claim line without a source: $tLine"
+                    }
+                }
+            }
+        }
+    } else {
+        $report = Join-Path $wt '.tmp\REPORT.md'
+        if (-not (Test-Path $report)) { Add-Flag 'No .tmp\REPORT.md (task may still be running).' }
+        else {
+            $r = Get-Content $report -Raw
+            if ($r -notmatch '(?i)BEGIN\s+.*\s+REPORT' -or $r -notmatch '(?i)END\s+.*\s+REPORT') { Add-Flag 'Report markers missing.' }
+            $status = [regex]::Match($r, 'STATUS:\s*(\w+)').Groups[1].Value
+            Write-Host "  report status: $status"
+            if ($status -and $status -ne 'DONE') { Add-Flag "Report status is $status." }
+            if ($r -cmatch '(?m)^- \d+: FAIL') { Add-Flag 'The report lists a failed criterion.' }
+
+            # Check sources for search tasks
+            if ($workerKind -eq 'search') {
+                $reportLines = Get-Content $report
+                $currentSection = ''
+                foreach ($line in $reportLines) {
+                    $trimmed = $line.Trim()
+                    if (-not $trimmed) { continue }
+                    if ($trimmed -match '(?i)^BEGIN\s+.*\s+REPORT' -or $trimmed -match '(?i)^END\s+.*\s+REPORT') { continue }
+                    if ($trimmed -match '(?i)^([A-Z_]+):\s*(.*)$') {
+                        $currentSection = $Matches[1].ToUpper()
+                        $inlineVal = $Matches[2].Trim()
+                        if ($currentSection -eq 'UNSURE') { continue }
+                        if (($currentSection -eq 'CRITERIA' -or $currentSection -eq 'CLAIMS') -and $inlineVal) {
+                            if ($inlineVal -notmatch '(?i)(https?://|www\.|source\b)') {
+                                Add-Flag "Claim line without a source: $inlineVal"
+                            }
+                        }
+                        continue
+                    }
+                    if ($currentSection -eq 'UNSURE' -or $currentSection -eq 'CHANGED' -or $currentSection -eq 'CHECKS' -or $currentSection -eq 'DEVIATIONS') {
+                        continue
+                    }
+                    if ($currentSection -eq 'CRITERIA' -or $currentSection -eq 'CLAIMS' -or $trimmed -match '^-') {
+                        if ($trimmed -match '(?i)^-\s*(\d+:\s*(PASS|FAIL)\s*-\s*)?(.*)$') {
+                            $claimText = if ($Matches[3]) { $Matches[3].Trim() } else { $trimmed }
+                            if ($claimText -and $claimText -notmatch '(?i)(https?://|www\.|source\b)') {
+                                Add-Flag "Claim line without a source: $trimmed"
+                            }
+                        } elseif ($trimmed -notmatch '(?i)(https?://|www\.|source\b)') {
+                            Add-Flag "Claim line without a source: $trimmed"
+                        }
+                    }
+                }
+            }
+        }
     }
 } else { Add-Flag "Worktree $wt is missing; checks cannot run." }
 

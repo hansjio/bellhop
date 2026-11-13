@@ -1,8 +1,9 @@
 # Starts one queued worker task in its own worktree, branch and visible window.
-# Usage:  powershell -ExecutionPolicy Bypass -File start_task.ps1 -Task T01
+# Usage:  powershell -ExecutionPolicy Bypass -File start_task.ps1 -Task T01 [-Worker <name>] [-Resume]
 param(
     [Parameter(Mandatory = $true)][string]$Task,
     [string]$Model = '',
+    [string]$Worker = '',
     [string]$Root = '',
     [switch]$Resume
 )
@@ -19,6 +20,51 @@ $settings = Get-KitSettings -Root $Root
 $taskFile = Get-ChildItem (Join-Path $queue 'tasks') -Filter "$Task*.md" | Select-Object -First 1
 if (-not $taskFile) { throw "No task file matching $Task in $queue\tasks" }
 
+$taskText = Get-Content $taskFile.FullName -Raw
+
+# Determine worker target from parameter, task header, or default to first write worker
+$headerWorker = ''
+if ($taskText -match '(?m)^-\s*Worker:\s*(.+)$') {
+    $headerWorker = $Matches[1].Trim()
+}
+
+$targetWorker = if ($Worker) { $Worker } elseif ($headerWorker) { $headerWorker } else { 'write' }
+
+$allWorkers = @(Get-KitWorkers -Settings $settings)
+$selectedWorker = $null
+
+foreach ($w in $allWorkers) {
+    if ($w.name -ieq $targetWorker) {
+        $selectedWorker = $w
+        break
+    }
+}
+
+if (-not $selectedWorker) {
+    foreach ($w in $allWorkers) {
+        if ($w.kind -ieq $targetWorker) {
+            $selectedWorker = $w
+            break
+        }
+    }
+}
+
+if (-not $selectedWorker -and $targetWorker -ieq 'manual') {
+    $selectedWorker = [PSCustomObject][ordered]@{
+        name         = 'manual'
+        kind         = 'manual'
+        command      = ''
+        quotaLogGlob = ''
+        quotaPattern = ''
+        note         = 'manual'
+    }
+}
+
+if (-not $selectedWorker) {
+    Write-Host "Unknown worker: $targetWorker"
+    exit 1
+}
+
 $id = $Task.ToLower()
 $branch = "$($settings.branchPrefix)$id"
 $wt = Get-TaskWorktree -Task $id -Root $Root -Settings $settings
@@ -33,9 +79,34 @@ if (-not (Test-Path $wt)) {
 New-Item -ItemType Directory -Force (Join-Path $wt '.tmp') | Out-Null
 
 # Task file = shared rules + this task
-$taskText = Get-Content $taskFile.FullName -Raw
 $body = (Get-Content (Join-Path $queue 'COMMON.md') -Raw) + "`n`n" + $taskText
 [IO.File]::WriteAllText((Join-Path $wt '.tmp\TASK.md'), $body, (New-Object System.Text.UTF8Encoding($false)))
+
+# Save worker info in worktree .tmp
+$workerMeta = [ordered]@{
+    name = $selectedWorker.name
+    kind = $selectedWorker.kind
+}
+$workerMetaJson = $workerMeta | ConvertTo-Json -Compress
+[IO.File]::WriteAllText((Join-Path $wt '.tmp\worker.json'), $workerMetaJson, (New-Object System.Text.UTF8Encoding($false)))
+
+# Manual worker handling
+if ($selectedWorker.kind -eq 'manual') {
+    $questionText = $taskText
+    if ($taskText -match '(?ms)## Question\s*\r?\n(.*?)(?=(\r?\n## |\Z))') {
+        $questionText = $Matches[1].Trim()
+    }
+    $questionFile = Join-Path $wt '.tmp\QUESTION.md'
+    [IO.File]::WriteAllText($questionFile, $questionText, (New-Object System.Text.UTF8Encoding($false)))
+
+    try {
+        Start-Process $questionFile -ErrorAction SilentlyContinue
+    } catch {}
+
+    Write-Host "Save the answer to .tmp/ANSWER.md in $wt"
+    Write-Host "Started $Task in $wt on branch $branch (from $baseBranch)"
+    exit 0
+}
 
 $needsWeb = $taskText -match '(?m)^- Web:\s*yes'
 $webPrep = ''
@@ -71,9 +142,9 @@ if ($Resume) {
     }
 }
 
-$workerName = $settings.workerName
+$workerName = $selectedWorker.name
 $modelArg = if ($Model) { "--model '$Model' " } else { '' }
-$cmdLine = $settings.workerCommand
+$cmdLine = $selectedWorker.command
 if ($cmdLine) {
     if ($cmdLine -match '\{model\}') { $cmdLine = $cmdLine.Replace('{model}', $Model) }
     if ($cmdLine -match '\{modelArg\}') { $cmdLine = $cmdLine.Replace('{modelArg}', $modelArg) }

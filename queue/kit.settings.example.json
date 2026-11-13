@@ -1,4 +1,45 @@
 {
+  "leadModels": [
+    { "name": "model-a", "note": "strongest" },
+    { "name": "model-b", "note": "routine" },
+    { "name": "model-c", "note": "rescue" }
+  ],
+  "sensitiveAreas": [
+    "auth",
+    "payments"
+  ],
+  "workers": [
+    {
+      "name": "worker-a",
+      "kind": "write",
+      "command": "<worker-command-placeholder>",
+      "quotaLogGlob": "",
+      "quotaPattern": "",
+      "note": "primary writer"
+    },
+    {
+      "name": "worker-b",
+      "kind": "write",
+      "command": "<worker-fallback-placeholder>",
+      "quotaLogGlob": "",
+      "quotaPattern": "",
+      "note": "fallback writer"
+    },
+    {
+      "name": "worker-s",
+      "kind": "search",
+      "command": "<search-worker-placeholder>",
+      "quotaLogGlob": "",
+      "quotaPattern": "",
+      "note": "source researcher"
+    },
+    {
+      "name": "worker-m",
+      "kind": "manual",
+      "command": "",
+      "note": "manual browser lookup"
+    }
+  ],
   "workerName": "Worker",
   "workerCommand": "<worker-command-placeholder>",
   "branchPrefix": "task/",

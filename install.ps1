@@ -63,6 +63,7 @@ if (Test-Path -LiteralPath $dstSettings) {
 
 # 3. Copy/replace script and markdown files in queue
 $queueFiles = @(
+    'roles.ps1',
     'start_task.ps1',
     'review_task.ps1',
     'watch_tasks.ps1',
@@ -114,7 +115,36 @@ foreach ($t in $templates) {
         if (-not (Test-Path -LiteralPath $parent)) {
             New-Item -ItemType Directory -Force -Path $parent | Out-Null
         }
-        Copy-Item -LiteralPath $srcFile -Destination $dstFile -Force
+        if ($t.Src -eq 'AGENT_STATUS.md') {
+            $rawStatus = Get-Content -LiteralPath $srcFile -Raw
+            try {
+                $rolesScript = Join-Path $dstQueue 'roles.ps1'
+                if (Test-Path -LiteralPath $rolesScript) {
+                    $rolesOut = & powershell -NoProfile -ExecutionPolicy Bypass -File $rolesScript -Root $resolvedProject -Json 2>$null
+                    if ($rolesOut) {
+                        $rolesData = $rolesOut | ConvertFrom-Json
+                        if ($rolesData) {
+                            if ($rolesData.Design) {
+                                $rawStatus = $rawStatus.Replace('| Design | | Active | |', "| Design | $($rolesData.Design) | Active | |")
+                            }
+                            if ($rolesData.Routine) {
+                                $rawStatus = $rawStatus.Replace('| Routine | | Standby | |', "| Routine | $($rolesData.Routine) | Standby | |")
+                            }
+                            if ($rolesData.Rescue) {
+                                $rawStatus = $rawStatus.Replace('| Rescue | | Standby | |', "| Rescue | $($rolesData.Rescue) | Standby | |")
+                            }
+                            if ($rolesData.workers -and @($rolesData.workers).Count -gt 0) {
+                                $wnames = ($rolesData.workers | ForEach-Object { $_.name }) -join ', '
+                                $rawStatus = $rawStatus.Replace('| Worker | | Available | |', "| Worker | $wnames | Available | |")
+                            }
+                        }
+                    }
+                }
+            } catch {}
+            [IO.File]::WriteAllText($dstFile, $rawStatus, (New-Object System.Text.UTF8Encoding($false)))
+        } else {
+            Copy-Item -LiteralPath $srcFile -Destination $dstFile -Force
+        }
         Write-Host "copied: $dstRel"
     }
 }
