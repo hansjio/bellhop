@@ -72,3 +72,19 @@ Settings live in `.agents/queue/kit.settings.json`:
 ## Not yet in the kit
 
 - The gate that checks a worker report against the facts (verifying claimed commits and test results automatically against git and runner outputs).
+- Recommendations from the trading project's lead, 2026-11-14, in order:
+  1. One copy. The trading project's gate is ahead (report checked against facts, tests run twice, citations, private-data patterns); this kit is ahead on the watcher, the round check and roles. Merge both here, then install the kit back into that project.
+  2. Fill `leadModels` in the real `kit.settings.json` (only the example has it). At the start of each conversation the lead reads the plan limits with the app's usage tool and picks its role from rank and usage: a model above about 90% of its weekly limit counts as unavailable, and every role moves up one place.
+  3. Measure, don't guess. One line per round in the work log: lead usage before and after, tasks merged, defects found by the lead, the gate and the second review. Rules about model strength or task size are kept or dropped on those numbers.
+  4. Mechanical checks that cost no model: each new test must fail on the base commit; the diff of the sensitive areas is shown ignoring whitespace, with a flag when existing lines move under a new condition; fewer false flags (criteria naming a test file, pass counts of other commands, bare file names).
+  5. Second review on sensitive areas, by a fresh worker, with every answer quoting the lines it rests on. It is cheap but weak alone: the lead still reads those diffs.
+  6. A second worker kind in `workers` before the first one goes away (Antigravity access may end in December 2026), tried on one small task so the fallback is known to work.
+  7. Everything project-specific in settings: sensitive areas, protected files, bad patterns (for example live-trading ports), test commands. No project's rules in the scripts.
+
+## Idea for a later project: one queue across several subscriptions
+
+The kit already names workers with a fallback order. A later project could grow that into a router across several AI subscriptions and APIs:
+- each worker entry carries what it is good at (code, documents, research, review), its cost rank, and where its remaining quota can be read (or a count of tasks plus detection of its quota-stop message where it cannot);
+- the lead picks the cheapest capable worker that has quota left, and a stuck or quota-stopped task resumes on the next worker in the same worktree;
+- keys live in one local file outside Git; every run is logged with which worker did it.
+Before building it, read each provider's terms: using several accounts to get around one account's limits can break them, and that decides what the router may do.
