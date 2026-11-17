@@ -80,6 +80,12 @@ Settings live in `.agents/queue/kit.settings.json`:
   5. Second review on sensitive areas, by a fresh worker, with every answer quoting the lines it rests on. It is cheap but weak alone: the lead still reads those diffs.
   6. A second worker kind in `workers` before the first one goes away (Antigravity access may end in December 2026), tried on one small task so the fallback is known to work.
   7. Everything project-specific in settings: sensitive areas, protected files, bad patterns (for example live-trading ports), test commands. No project's rules in the scripts.
+- Added from the trading project, 2026-11-18 (owner's directions):
+  8. Reuse before building. Every build task starts with a search for an established open-source library, existing code, official API or data endpoint that already does the job; the report gives name, licence, last release, size and fit; a permissive licence for anything shipped, GPL only for internal checks; the lead approves each new dependency. Research tasks look through existing repositories when outside research did not. Add this as a fixed first step in the task template.
+  9. Verify our own engine against an established one: a research or backtest result that decides what is built is cross-checked once on a well-known open-source engine (trades, prices, final values within fixed tolerances) before decisions rest on it.
+  10. Documentation held until one sweep before release. Tasks change words on the screens (labels, tooltips, command lists) with the feature, but leave long documents (guide, help topics, README, runbook, install steps) alone and list in their report what those should say; one sweep before the release build writes them once. Until then the record is short: status board, one work-log line per merge, findings and decisions in the backlog.
+  11. Client-facing wording gets one plain-language edit by a different model before merge; second reviews of sensitive areas alternate to a different model family from the writer.
+  12. Workers' reports are claims: they have left out changed files and mis-stated test counts, so the gate summary, not the report, decides.
 
 ## Idea for a later project: one queue across several subscriptions
 
