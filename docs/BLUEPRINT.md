@@ -1,10 +1,10 @@
-# Bellhop Architecture & Phase 1 Blueprint
+# bellhop Architecture & Phase 1 Blueprint
 
 > **Status:** Phase 1 kickoff spec (migrating legacy v0 PowerShell scripts in `queue/` into a cross-platform Python CLI + MCP sidecar).
 
-## 1. What Bellhop Is
+## 1. What bellhop Is
 
-Bellhop is **not** another AI IDE or chat wrapper replacing Claude, Codex, Antigravity, or Cursor.
+bellhop is **not** another AI IDE or chat wrapper replacing Claude, Codex, Antigravity, or Cursor.
 
 It is an **MCP + CLI Sidecar ("Bucket-Stretcher & Fact-Checker")** that runs alongside whichever AI app you already use and provides two capabilities:
 
@@ -13,11 +13,11 @@ It is an **MCP + CLI Sidecar ("Bucket-Stretcher & Fact-Checker")** that runs alo
 2. **Zero-Token Deterministic Fact-Checker ("The Gate"):**  
    Never trust an AI worker claiming *"All tests pass!"* Local verification code (costing **0 AI tokens**) verifies real git commits, real test execution, new tests failing before the fix and passing after, protected-path safety, comment hygiene, and library-reuse checks before any edit can land.
 
-## 2. How Bellhop Stays Different
+## 2. How bellhop Stays Different
 
 - **Versus native Swarm / Subagents:** Native subagents still consume the same provider billing bucket, stop if that plan hits its cap, cannot cross vendors or local LLMs, and rely on soft prompt text instead of enforced merge gates.
-- **Versus single-endpoint API delegators:** Bellhop is built to coordinate *multiple already-paid consumer subscriptions plus optional APIs and local LLMs*, enforce cross-family review, and run full claim/commit/diff verification rather than trusting a single exit code.
-- **Versus IDE wrappers (`t3code`, `OpenHarness`, `claude-squad`):** Bellhop augments your existing harness over **MCP + CLI** instead of forcing you to switch workspaces. Note: reuse patterns only from **MIT** projects; never copy **AGPL-3.0** code.
+- **Versus single-endpoint API delegators:** bellhop is built to coordinate *multiple already-paid consumer subscriptions plus optional APIs and local LLMs*, enforce cross-family review, and run full claim/commit/diff verification rather than trusting a single exit code.
+- **Versus IDE wrappers (`t3code`, `OpenHarness`, `claude-squad`):** bellhop augments your existing harness over **MCP + CLI** instead of forcing you to switch workspaces. Note: reuse patterns only from **MIT** projects; never copy **AGPL-3.0** code.
 
 ## 3. Two-Phase Architecture
 
@@ -35,12 +35,12 @@ Replace the Windows-only mechanics currently in `queue/` (Windows COM launch in 
    - Checks added comments via Python AST diffing, protected paths, and unsourced research claims.
    - Injects a **Pre-Build Research Check** step so models check existing code, official docs, and permissive open-source packages before reinventing custom wheels.
 4. **Rules & Skills Precedence (Zero Conflict):**
-   - Project-specific `AGENTS.md` / `SKILL.md` / `.bellhop.toml` control domain rules and test commands (so Bellhop runs the repo's real environment and test runner).
+   - Project-specific `AGENTS.md` / `SKILL.md` / `.bellhop.toml` control domain rules and test commands (so bellhop runs the repo's real environment and test runner).
    - Hard verification invariants cannot be silently bypassed by prompts or skills.
    - Technical users can customize routing, thresholds, and prompts directly in `~/.config/bellhop/config.toml` and `.bellhop.toml`.
 5. **Versioned Downstream Adoption & Lesson Feedback Loop:**
-   - Downstream repos pin Bellhop releases and keep project-specific rules inside `.bellhop.toml` (never editing core verifier files in downstream repos).
-   - Opt-in local telemetry (`rounds.jsonl` + sanitized failure fixtures in `.bellhop/lessons/`) lets future Bellhop sessions turn real bugs into permanent regression tests.
+   - Downstream repos pin bellhop releases and keep project-specific rules inside `.bellhop.toml` (never editing core verifier files in downstream repos).
+   - Opt-in local telemetry (`rounds.jsonl` + sanitized failure fixtures in `.bellhop/lessons/`) lets future bellhop sessions turn real bugs into permanent regression tests.
 6. **Falsifiability & Benchmark Suite:**
    - **Adversarial synthetic tests:** Deliberately deceptive dummy workers (skipped tests, fake SHAs, altered assertions, protected-file edits, comment bloat) must be rejected 100% of the time.
    - **Paired Ablation Benchmarks (`Harbor` on `SWE-bench` / `Terminal-Bench`):** Measure **Resolved %**, **False-Accept Rate**, **Frontier Tokens Used**, and **Cost per Resolved Task** under controlled A/B/C runs.
@@ -55,5 +55,5 @@ Replace the Windows-only mechanics currently in `queue/` (Windows COM launch in 
 2. Cross-platform Git worktree + subprocess runner (`init`, `run`, `watch`, `clean`).
 3. Provider adapter contract (`claude`, `codex`, `agy`, `local/openai-compatible` + `read-only` / `worktree-write` scopes + config schema).
 4. Deterministic verification gate (`gate`) + adversarial cheat-test suite.
-5. `FastMCP` server exposing Bellhop tools natively to Claude, Codex, Antigravity, and other MCP clients.
+5. `FastMCP` server exposing bellhop tools natively to Claude, Codex, Antigravity, and other MCP clients.
 6. `Harbor` paired-ablation benchmark runner & clean README documentation pass.

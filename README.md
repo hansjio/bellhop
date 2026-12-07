@@ -1,14 +1,14 @@
-# Bellhop
+# bellhop
 
 An open-source (MIT) **AI coding sidecar & verification gate** (`MCP + CLI`) that works alongside whatever AI app you already use (`Claude`, `Codex`, `Antigravity`, `Cursor`, `Gemini CLI`, or local LLMs).
 
 > **Project status:** Transitioning from v0 Windows PowerShell scripts (`queue/`, `install.ps1`) to Phase 1 (cross-platform Python 3.10+ CLI + `FastMCP` sidecar). See [`docs/BLUEPRINT.md`](docs/BLUEPRINT.md) for the full rebuild plan.
 
-## Why Bellhop
+## Why bellhop
 
 - **Stretch every usage bucket you already pay for:** Keep your strongest model focused on architecture, decisions, and review while delegating implementation, exploration, retries, and cross-checks to separate subscriptions (`Codex`, `Gemini`/`Antigravity`, `Claude`), cheap APIs, or a local LLM (`Ollama`, `LM Studio`, `oMLX`) — or lower tiers within a single subscription.
 - **Never trust "All tests pass!" blindly:** Workers run inside isolated Git worktrees, and a **zero-token deterministic gate** verifies actual commits, diff scope, executed tests, new-test failure on the base commit, protected paths, and sourced research claims before changes land.
-- **No harness lock-in:** Bellhop augments your existing app instead of replacing it, while respecting each repo's own `AGENTS.md`, `SKILL.md`, and project settings.
+- **No harness lock-in:** bellhop augments your existing app instead of replacing it, while respecting each repo's own `AGENTS.md`, `SKILL.md`, and project settings.
 
 ---
 
