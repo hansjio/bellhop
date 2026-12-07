@@ -165,5 +165,8 @@ $webPrep
 $cmdLine
 "@ | Set-Content -Path $launcher -Encoding UTF8
 
-Start-Process powershell -ArgumentList '-NoExit', '-ExecutionPolicy', 'Bypass', '-File', $launcher
+# The worker's window opens minimized and does not take the keyboard focus, so it never pulls the
+# person at the PC out of what they are doing. Window style 7 = minimized, the active window stays active.
+$shell = New-Object -ComObject WScript.Shell
+[void]$shell.Run("powershell -NoExit -ExecutionPolicy Bypass -File `"$launcher`"", 7, $false)
 Write-Host "Started $Task in $wt on branch $branch (from $baseBranch)"
