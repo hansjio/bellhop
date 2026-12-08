@@ -1,12 +1,13 @@
-# bellhop-ai
+# Bellhop
 
-An open-source (MIT) **local AI coding sidecar, Two-Tier Truth Gate, and `<2 KB` session handoff tool** built in pure Rust (`bellhop-core` + `bellhop-cli`, binary `bellhop-ai`) to work alongside whichever AI coding harness you already use (`Claude`, `Codex`, `Antigravity`, `Cursor`, `Gemini CLI`, or local LLMs).
+An open-source (MIT) **local AI coding sidecar, Two-Tier Truth Gate, and `<2 KB` session handoff tool** built in pure Rust (`bellhop-core` + `bellhop-cli`; CLI executable `bellhop-ai`) to work alongside whichever AI coding harness you already use (`Claude`, `Codex`, `Antigravity`, `Cursor`, `Gemini CLI`, or local LLMs).
 
-> **Project status (`v0.1` + `v0.2` on `feat/phase1-core`):** Core Truth Gate & handoff (`v0.1`) and cross-bucket delegation, billing/MCP firewall, short-path worktrees, blind cross-family review, and atomic `land` (`v0.2`) are implemented and tested in pure Rust. See [`docs/DECISIONS.md`](docs/DECISIONS.md), [`docs/RESEARCH_SYNTHESIS.md`](docs/RESEARCH_SYNTHESIS.md), [`docs/BLUEPRINT.md`](docs/BLUEPRINT.md), and [`docs/OPEN_QUESTIONS.md`](docs/OPEN_QUESTIONS.md).
+> **Naming note:** The application and GitHub repository are **Bellhop**. The install package and CLI executable use `bellhop-ai` solely to avoid registry (`crates.io`/`PyPI`) and `$PATH` collisions with unrelated existing tools named `bellhop`.
+> **Project status (`v0.1` + `v0.2`):** Core Truth Gate & handoff (`v0.1`) and cross-bucket delegation, billing/MCP firewall, short-path worktrees, blind cross-family review, and atomic `land` (`v0.2`) are implemented and tested in pure Rust. See [`docs/DECISIONS.md`](docs/DECISIONS.md), [`docs/RESEARCH_SYNTHESIS.md`](docs/RESEARCH_SYNTHESIS.md), [`docs/BLUEPRINT.md`](docs/BLUEPRINT.md), [`docs/REFERENCES.md`](docs/REFERENCES.md), and [`docs/OPEN_QUESTIONS.md`](docs/OPEN_QUESTIONS.md).
 
 ---
 
-## How `bellhop-ai` Works (`v0.1`)
+## How Bellhop Works (`v0.1`)
 
 ```mermaid
 flowchart LR
@@ -19,7 +20,7 @@ flowchart LR
     R --> H["bellhop-ai handoff & digest<br/>(&lt;2 KB .bellhop/HANDOFF.md + WORK_LOG.md)"]
 ```
 
-### Why `bellhop-ai`
+### Why Bellhop
 - **Never trust *"All tests pass!"* blindly:** `bellhop-ai verify` runs the project's test command directly on the host (`pytest`, `vitest`, `jest`, `go test`, `cargo nextest`, `cargo test`) with out-of-repo proof capture and separates **Tier-1 Hard Blocks** (exit code `2`) from non-blocking **Tier-2 Advisories**.
 - **Stop becoming a "meat proxy":** Instead of printing `"SAFE TO MERGE"`, passing checks emit *"Checks passed — review diff (business logic & security unverified)"*, highlight concrete `Human Review Focus` cues, and list what was **Not checked**.
 - **Survive session resets under `<2 KB`:** `bellhop-ai handoff` writes `.bellhop/HANDOFF.md` (`<= 2048` bytes) from real Git state, keeping `HEAD` SHA, test status, pinned `Do-Not` constraints, and next atomic step intact, while `digest` and `check-claims` keep `WORK_LOG.md` anchored to real files and commits.

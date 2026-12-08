@@ -34,8 +34,8 @@
 - **Offline Classical ML (`v0.3+`, only if benchmarks prove value):** Collect feature counts + outcomes in `eval/` (`Harbor`, `ImpossibleBench`, `SWE-Refactor`), train lightweight logistic regression / trees in Python, and export only tiny weights to Rust—never bundling heavy ML runtimes into `bellhop-ai`.
 
 ### E. Naming, Releases, Screenshots, & Benchmarks
-- **GitHub repo name:** Keep **`bellhop`**.
-- **Installable package & CLI binary:** **`bellhop-ai`** (`crates.io` / `PyPI` / `npm` / `$PATH`) to avoid collisions with existing `bellhop` tools.
+- **App, Product, & Repo Name:** **Bellhop** (remove `bellhop-ai` from app branding, headings, and prose).
+- **Install Package & CLI Binary:** **`bellhop-ai`** (`crates.io` / `PyPI` / `npm` / `$PATH` / installer) solely to avoid collisions with unrelated existing `bellhop` tools.
 - **README visuals & benchmarks:** Use Mermaid diagrams + real CLI examples for `v0.1`; add `Harbor` charts at `v0.3` and Desktop App screenshots at `v2.0` once real benchmarks and UI exist.
 - **Semantic Versioning (`SemVer`) & doc updates:** Follow strict SemVer (`0.1.x` patches -> `0.2.0` after external dogfooding + PR merge -> `0.3.0` -> `1.0.0`). Update `README.md`, `Cargo.toml`, and `WORK_LOG.md` (via `bellhop-ai digest`) with every release.
 
@@ -69,7 +69,7 @@
 - **Token-trap prompt guardrail** (`bellhop-ai preflight`): warn users before executing instructions that ban search/CLI tools (e.g., *"no PowerShell / no grep"*) and accidentally force full-repo reads that burn context and quota (`v0.3+`).
 - User-facing **scope-creep guardrail warnings** (alerting users when a requested feature drifts outside their active milestone/spec, while letting them proceed if explicitly confirmed) (`v0.3+`).
 - Optional **Git/GitHub PR & SemVer release hygiene checks** (`v0.3+`).
-- Local allowlist metrics (`history.jsonl` / `stats`), `bellhop-ai feedback` (scrubbed feedback packet for cross-project dogfooding), opt-in-only telemetry, and opt-in Perks Advisor (`v0.3`).
+- Local allowlist metrics (`history.jsonl` / `stats`), `bellhop-ai feedback` (scrubbed feedback packet for cross-project dogfooding), opt-in-only telemetry, and opt-in **Perks & Harness Capabilities Advisor** (`v0.3`)—reminding users of BOTH subscription perks (Colab, Deep Research, credits) AND already-installed harness tools, skills, extensions, MCP servers, and slash commands (`/plan`, `/compact`, `/schedule`, etc.) they may forget exist.
 - `Harbor` + `ImpossibleBench` + `SWE-Refactor` paired benchmarks (`eval/`) and README benchmark charts (`v0.3`).
 - Offline classical ML routing / risk-ranking calibration (`v0.3+`, only after real `Harbor` logs exist).
 - Native Desktop App with beginner 3-preset toggle UX (`v2.0`).

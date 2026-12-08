@@ -1,6 +1,6 @@
-# bellhop-ai Evidence, Research Papers, & Reference Registry
+# Bellhop Evidence, Research Papers, & Reference Registry
 
-> **Purpose:** Single clean citation registry of papers, CVEs, benchmarks, and ecosystem references backing `bellhop-ai`'s design decisions—ready for public README citations, talks, or videos.
+> **Purpose:** Single clean citation registry of papers, CVEs, benchmarks, and ecosystem references backing Bellhop's design decisions—ready for public README citations, talks, or videos.
 > **Last updated:** 2026-12-08
 
 ---

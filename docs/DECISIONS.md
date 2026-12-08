@@ -1,4 +1,4 @@
-# bellhop-ai Architecture Decisions & Living Log
+# Bellhop Architecture Decisions & Living Log
 
 > **Purpose:** Single human-readable source of truth capturing all locked decisions, rejected alternatives, explicit non-goals, and open questions—cross-referenced to [RESEARCH_SYNTHESIS.md](RESEARCH_SYNTHESIS.md) and [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md) so decisions never remain trapped in chat history.
 > **Last updated:** 2026-12-08
@@ -7,8 +7,8 @@
 
 ## 1. Locked Product & Architecture Decisions
 
-### D1. Package & Binary Name: `bellhop-ai` (GitHub Repo: `bellhop`)
-- **Decision:** Keep the GitHub repository name as **`bellhop`**, while adopting **`bellhop-ai`** for the installable package name (`crates.io` / `PyPI` / `npm` / `Homebrew`) and primary CLI binary (`bellhop-ai`).
+### D1. Product & Repo Name: **Bellhop** (Install Package & CLI Binary: `bellhop-ai`)
+- **Decision:** The product, app, Desktop UI, and GitHub repository name are strictly **Bellhop** (without `-ai` in branding or titles), while using **`bellhop-ai`** solely as the installable package identifier (`crates.io` / `PyPI` / `npm` / installer) and `$PATH` CLI binary (`bellhop-ai`).
 - **Why:** Having multiple GitHub repos share a short memorable name (`bellhop`) is normal and fine, whereas installable package registries and `$PATH` must not collide: live HTTP checks (2026-12-08) returned `404` for `bellhop-ai` across `crates.io`, `PyPI`, and `npm`, whereas bare `bellhop` is occupied on PyPI/crates.io and PyPI's `bellhop-py` + Acoustic Toolbox already install `bellhop` on `$PATH` (`bh` is also taken on PyPI).
 
 ### D2. Core Language & Crate Architecture: Pure-Rust `bellhop-core` + `bellhop-cli`
@@ -40,7 +40,7 @@
 - **`v0.3` — Hooks, Thin MCP, Scoreboard, Perks Advisor, & Empirical Harbor Benchmarks:**
   - Native hooks + optional 3-tool MCP + local allowlist-only `history.jsonl` / `stats` (showing honest *"With vs. Without Bellhop AI"* metrics: blocked cheats/bugs, offloaded turns, reset chats saved) + `bellhop-ai feedback` (scrubbed local friction log) + `Harbor` paired ablations.
   - **Opt-In-Only Telemetry & Verified Auto-Updates (`v0.3+` / `v1.0+`):** Telemetry/crash/rule-friction sharing defaults strictly to **OFF** and requires explicit user opt-in (allowlist-only anonymized counts/rule IDs, never source code, paths, secrets, or prompts). Updates use signed/checksum-verified releases (`cargo-dist` + GitHub Attestations) via explicit `bellhop-ai update` or opt-in version checks without silently mutating repo `.bellhop.toml`.
-  - **Subscription Capabilities / Perks Advisor (`v0.3+`, opt-in):** Lightweight dated catalog (`last_verified` + official plan doc links) mapping user-declared plans (e.g., Google AI Pro -> Gemini Web Deep Research / `agy` / Colab; ChatGPT Plus -> Web Deep Research / Codex; Claude -> Max API credits / Desktop; local LLMs) to gentle, 0-token situational nudges (*"Consider Web Deep Research before deciding"* / *"Offload heavy ML run to Colab/local GPU"*). Opt-in refresh only (`never` silent background scraping; clearly marks unverified/stale dates).
+  - **Subscription Perks & Harness Capabilities Advisor (`v0.3+`, opt-in):** Lightweight dated catalog (`last_verified` + official plan doc links) mapping user-declared plans (e.g., Google AI Pro -> Gemini Web Deep Research / `agy` / Colab; ChatGPT Plus -> Web Deep Research / Codex; Claude -> Max API credits / Desktop; local LLMs) **plus scanning the user's already-installed harness tools, skills, MCP servers, extensions, and slash commands** (`/plan`, `/compact`, `/schedule`, etc.) to gentle, 0-token situational nudges (*"Consider Web Deep Research or `/plan` before deciding"*, *"You already have X skill/MCP installed"*). Opt-in refresh only (`never` silent background scraping; clearly marks unverified/stale dates).
 - **`v1.0` — Contract Freeze & 3-OS Certification.**
 - **`v2.0` — Native Desktop App (Explicitly NO Browser Tab):**
   - Must be a **native Desktop App** (`Iced` or `Tauri v2` — pending Part 3 verdict), never requiring users to open a browser URL.

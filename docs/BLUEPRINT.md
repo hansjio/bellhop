@@ -1,10 +1,10 @@
-# bellhop-ai Architecture & Staged Blueprint (`v0.1` -> `v2.0`)
+# Bellhop Architecture & Staged Blueprint (`v0.1` -> `v2.0`)
 
 > **Status:** Active `v0.1` Rust build (`bellhop-core` + `bellhop-cli`, binary `bellhop-ai`), replacing the legacy v0 PowerShell scripts in `queue/` and the superseded pre-research Python prototype. Locked decisions live in [`docs/DECISIONS.md`](DECISIONS.md) and research findings in [`docs/RESEARCH_SYNTHESIS.md`](RESEARCH_SYNTHESIS.md).
 
-## 1. What `bellhop-ai` Is
+## 1. What Bellhop Is
 
-`bellhop-ai` is **not** another AI IDE, chat wrapper, or OS kernel sandbox replacing Claude, Codex, Antigravity, or Cursor.
+**Bellhop** is **not** another AI IDE, chat wrapper, or OS kernel sandbox replacing Claude, Codex, Antigravity, or Cursor.
 
 It is an open-source (MIT) **CLI-first AI coding sidecar, Truth Gate, and `<2 KB` session handoff tool** that works alongside whichever AI harness you already use:
 

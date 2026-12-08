@@ -1,4 +1,4 @@
-# bellhop-ai Consolidated Research Synthesis (Part 1 & Part 2)
+# Bellhop Consolidated Research Synthesis (Part 1 & Part 2)
 
 > **Purpose:** Single consolidated reference of all verified findings from our Part 1 & Part 2 research (Google, Perplexity, ChatGPT, and targeted checks in this session), explicitly distinguishing **consensus facts**, **planning models / hypotheses**, **disagreements**, and **unverified claims requiring local probing**.
 > **Cutoff / Session Date:** 2026-12-08
