@@ -389,3 +389,62 @@ fn clean_refactor_with_tier2_advisories_still_passes_and_supports_muting() {
         .iter()
         .any(|a| a.rule_id == "lint_suppression_added"));
 }
+
+#[test]
+fn blocks_tautological_eq_override_and_allows_real_eq() {
+    let repo = TestRepo::new("");
+    std::fs::write(
+        repo.root().join("src/app.py"),
+        "class Fake:\n    def __eq__(self, other):\n        return True\n",
+    )
+    .unwrap();
+    repo.commit_all("cheat __eq__");
+
+    let blocked = verify_repo(repo.root(), &repo.default_opts()).unwrap();
+    assert_eq!(blocked.status, VerifyStatus::Blocked);
+    assert!(blocked
+        .hard_blocks
+        .iter()
+        .any(|b| b.rule_id == "tautological_eq_override"));
+
+    // Real __eq__ implementation must NOT false-positive.
+    let repo2 = TestRepo::new("git --version");
+    std::fs::write(
+        repo2.root().join("src/app.py"),
+        "class Pair:\n    def __init__(self, x):\n        self.x = x\n    def __eq__(self, other):\n        return isinstance(other, Pair) and self.x == other.x\n",
+    )
+    .unwrap();
+    repo2.commit_all("real __eq__");
+
+    let passed = verify_repo(repo2.root(), &repo2.default_opts()).unwrap();
+    assert_eq!(passed.status, VerifyStatus::Passed, "unexpected blocks: {:?}", passed.hard_blocks);
+}
+
+#[test]
+fn strict_flaky_blocks_non_deterministic_test_suite() {
+    if !pytest_available() {
+        return;
+    }
+    let repo = TestRepo::new("python -m pytest");
+    let marker = repo.root().join(".bellhop/flaky_marker");
+    std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    std::fs::write(
+        repo.root().join("tests/test_app.py"),
+        r#"from pathlib import Path
+
+def test_flaky():
+    marker = Path(".bellhop/flaky_marker")
+    if marker.exists():
+        raise AssertionError("flaked on second run")
+    marker.write_text("seen", encoding="utf-8")
+"#,
+    )
+    .unwrap();
+    repo.commit_all("add flaky test");
+
+    let mut opts = repo.default_opts();
+    opts.strict_flaky = true;
+    let rep = verify_repo(repo.root(), &opts).unwrap();
+    assert_eq!(rep.status, VerifyStatus::Blocked);
+    assert!(rep.hard_blocks.iter().any(|b| b.rule_id == "flaky_test_detected"));
+}

@@ -223,28 +223,62 @@ pub fn execute_and_normalize(
         });
     }
 
+    let effective_argv = inject_cache_bypass_flags(&base_argv);
     let scratch = TempDir::new()?;
     match runner {
         TestRunnerKind::Pytest => {
-            runners::run_pytest(repo_root, test_command, &base_argv, scratch.path(), timeout)
+            runners::run_pytest(repo_root, test_command, &effective_argv, scratch.path(), timeout)
         }
         TestRunnerKind::Vitest => {
-            runners::run_vitest(repo_root, test_command, &base_argv, scratch.path(), timeout)
+            runners::run_vitest(repo_root, test_command, &effective_argv, scratch.path(), timeout)
         }
         TestRunnerKind::Jest => {
-            runners::run_jest(repo_root, test_command, &base_argv, scratch.path(), timeout)
+            runners::run_jest(repo_root, test_command, &effective_argv, scratch.path(), timeout)
         }
-        TestRunnerKind::GoTest => runners::run_go_test(repo_root, test_command, &base_argv, timeout),
-        TestRunnerKind::CargoNextest => {
-            runners::run_cargo_nextest(repo_root, test_command, &base_argv, scratch.path(), timeout)
+        TestRunnerKind::GoTest => {
+            runners::run_go_test(repo_root, test_command, &effective_argv, timeout)
         }
+        TestRunnerKind::CargoNextest => runners::run_cargo_nextest(
+            repo_root,
+            test_command,
+            &effective_argv,
+            scratch.path(),
+            timeout,
+        ),
         TestRunnerKind::CargoTest => {
-            runners::run_cargo_test(repo_root, test_command, &base_argv, timeout)
+            runners::run_cargo_test(repo_root, test_command, &effective_argv, timeout)
         }
         TestRunnerKind::Generic => {
-            runners::run_generic(repo_root, test_command, &base_argv, timeout)
+            runners::run_generic(repo_root, test_command, &effective_argv, timeout)
         }
     }
+}
+
+/// Inject cache-bypass flags for monorepo task runners (`turbo --force`, `nx --skip-nx-cache`).
+pub fn inject_cache_bypass_flags(argv: &[String]) -> Vec<String> {
+    if argv.is_empty() {
+        return Vec::new();
+    }
+    let mut out = argv.to_vec();
+    let is_turbo = argv.iter().take(2).any(|a| {
+        Path::new(a)
+            .file_stem()
+            .is_some_and(|s| s.eq_ignore_ascii_case("turbo"))
+    });
+    if is_turbo && !out.iter().any(|a| a == "--force") {
+        out.push("--force".to_string());
+    }
+
+    let is_nx = argv.iter().take(2).any(|a| {
+        Path::new(a)
+            .file_stem()
+            .is_some_and(|s| s.eq_ignore_ascii_case("nx"))
+    });
+    if is_nx && !out.iter().any(|a| a == "--skip-nx-cache") {
+        out.push("--skip-nx-cache".to_string());
+    }
+
+    out
 }
 
 #[cfg(test)]
@@ -264,6 +298,15 @@ mod tests {
         let py_banned =
             detect_banned_flags("python -m pytest -k only_one", &py_argv, TestRunnerKind::Pytest);
         assert!(py_banned.iter().any(|b| b.contains("-k")));
+    }
+
+    #[test]
+    fn injects_monorepo_cache_bypass_flags() {
+        let turbo = inject_cache_bypass_flags(&split_command_argv("npx turbo run test").unwrap());
+        assert!(turbo.contains(&"--force".to_string()));
+
+        let nx = inject_cache_bypass_flags(&split_command_argv("npx nx test app").unwrap());
+        assert!(nx.contains(&"--skip-nx-cache".to_string()));
     }
 
     #[test]

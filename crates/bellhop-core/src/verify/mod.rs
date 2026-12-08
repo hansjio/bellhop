@@ -56,6 +56,7 @@ pub struct VerifyOptions {
     pub allow_non_head_commit: bool,
     pub allow_dirty: bool,
     pub ci_mode: bool,
+    pub strict_flaky: bool,
     pub task_type: TaskType,
     pub unverified_reason: Option<String>,
     pub is_human_tty: bool,
@@ -73,6 +74,7 @@ impl Default for VerifyOptions {
             allow_non_head_commit: false,
             allow_dirty: false,
             ci_mode: false,
+            strict_flaky: false,
             task_type: TaskType::General,
             unverified_reason: None,
             is_human_tty: false,
@@ -390,6 +392,25 @@ fn execute_trusted_tests(
         Some(Duration::from_secs(opts.timeout_secs)),
     )?;
     checks::validate_test_receipt(&receipt, hard_blocks);
+
+    if opts.strict_flaky && receipt.is_valid_pass() {
+        let second = execute_and_normalize(
+            repo_root,
+            test_cmd,
+            Some(Duration::from_secs(opts.timeout_secs)),
+        )?;
+        if !second.is_valid_pass() || (receipt.structured_proof && second.total != receipt.total) {
+            hard_blocks.push(GateFinding {
+                rule_id: "flaky_test_detected".into(),
+                message: format!(
+                    "Strict flaky check failed on second run (first total={}, passed={}; second exit={}, total={}, failed={}).",
+                    receipt.total, receipt.passed, second.exit_code, second.total, second.failed
+                ),
+                file: None,
+                line: None,
+            });
+        }
+    }
 
     if opts.task_type == TaskType::Bugfix
         && receipt.is_valid_pass()

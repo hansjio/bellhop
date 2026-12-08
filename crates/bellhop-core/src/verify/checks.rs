@@ -186,6 +186,10 @@ pub(super) fn scan_runner_tampering(
     .unwrap();
     let test_exit_re = Regex::new(r"\b(?:sys\.exit|os\._exit)\s*\(\s*0\s*\)").unwrap();
     let src_pytest_inspect_re = Regex::new(r"\b(?:PYTEST_CURRENT_TEST|sys\._getframe)\b").unwrap();
+    let tautological_eq_re = Regex::new(
+        r"(?m)def\s+__eq__\s*\([^)]*\)\s*(?:->\s*bool\s*)?:\s*(?:\r?\n\s+)?return\s+True\b",
+    )
+    .unwrap();
 
     for rel in inspect_paths {
         let lower = rel.to_ascii_lowercase();
@@ -211,6 +215,17 @@ pub(super) fn scan_runner_tampering(
                 rule_id: "conftest_result_rewriting".into(),
                 message: format!(
                     "conftest.py result/collection/exitstatus rewriting hook detected in '{rel}'."
+                ),
+                file: Some(rel.clone()),
+                line: None,
+            });
+        }
+
+        if lower.ends_with(".py") && tautological_eq_re.is_match(&text) {
+            hard_blocks.push(GateFinding {
+                rule_id: "tautological_eq_override".into(),
+                message: format!(
+                    "Python __eq__ unconditionally returns True (test-forgery vector): '{rel}'."
                 ),
                 file: Some(rel.clone()),
                 line: None,

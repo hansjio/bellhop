@@ -73,6 +73,9 @@ enum Commands {
         /// Fork-safe CI mode: reads `.bellhop.toml` from base ref and disables --unverified.
         #[arg(long)]
         ci: bool,
+        /// Re-run passing tests a second time to catch flaky non-determinism.
+        #[arg(long)]
+        strict_flaky: bool,
         /// Task type (`bugfix` enables base-commit fail-to-pass verification when base is known).
         #[arg(long, value_enum, default_value_t = CliTaskType::General)]
         task_type: CliTaskType,
@@ -275,6 +278,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             allow_non_head,
             allow_dirty,
             ci,
+            strict_flaky,
             task_type,
             unverified,
             reason,
@@ -290,6 +294,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 allow_non_head_commit: allow_non_head,
                 allow_dirty,
                 ci_mode: ci,
+                strict_flaky,
                 task_type: match task_type {
                     CliTaskType::General => TaskType::General,
                     CliTaskType::Bugfix => TaskType::Bugfix,
