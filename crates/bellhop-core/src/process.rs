@@ -102,18 +102,22 @@ fn run_argv_with_env_mode(
         BellhopError::Process(format!("Failed to spawn '{}': {e}", argv[0]))
     })?;
 
-    if let Some(input) = stdin_text
-        && let Some(mut child_stdin) = child.stdin().take()
-    {
-        let _ = child_stdin.write_all(input.as_bytes());
-        drop(child_stdin);
-    }
-
     let mut stdout_pipe = child.stdout().take();
     let mut stderr_pipe = child.stderr().take();
 
     let stdout_thread = thread::spawn(move || read_pipe(stdout_pipe.take()));
     let stderr_thread = thread::spawn(move || read_pipe(stderr_pipe.take()));
+    let stdin_thread = if let Some(input) = stdin_text
+        && let Some(mut child_stdin) = child.stdin().take()
+    {
+        let bytes = input.as_bytes().to_vec();
+        Some(thread::spawn(move || {
+            let _ = child_stdin.write_all(&bytes);
+            drop(child_stdin);
+        }))
+    } else {
+        None
+    };
 
     let mut timed_out = false;
     let status = match timeout {
@@ -138,6 +142,9 @@ fn run_argv_with_env_mode(
         },
     };
 
+    if let Some(handle) = stdin_thread {
+        let _ = handle.join();
+    }
     let stdout = stdout_thread.join().unwrap_or_default();
     let stderr = stderr_thread.join().unwrap_or_default();
     let exit_code = if timed_out {
@@ -199,6 +206,34 @@ mod tests {
             Some(Duration::from_millis(250)),
             &[],
             &[],
+        )
+        .unwrap();
+        assert!(out.timed_out);
+        assert_eq!(out.exit_code, 124);
+    }
+
+    #[test]
+    fn large_stdin_respects_timeout_without_deadlock() {
+        let dir = TempDir::new().unwrap();
+        #[cfg(windows)]
+        let argv = vec![
+            "powershell.exe".to_string(),
+            "-NoProfile".to_string(),
+            "-Command".to_string(),
+            "Start-Sleep -Seconds 30".to_string(),
+        ];
+        #[cfg(not(windows))]
+        let argv = vec!["sh".to_string(), "-c".to_string(), "sleep 30".to_string()];
+
+        let huge_input = "x".repeat(512 * 1024);
+        let out = run_argv_with_env_mode(
+            &argv,
+            dir.path(),
+            Some(Duration::from_millis(250)),
+            &[],
+            &[],
+            false,
+            Some(&huge_input),
         )
         .unwrap();
         assert!(out.timed_out);
