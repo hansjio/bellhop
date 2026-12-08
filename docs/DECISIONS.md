@@ -7,9 +7,9 @@
 
 ## 1. Locked Product & Architecture Decisions
 
-### D1. Project, Package, & Binary Name: `bellhop-ai`
-- **Decision:** Adopt `bellhop-ai` for the package name, crate workspace (`bellhop-ai` + `bellhop-ai-core`), and primary CLI binary (`bellhop-ai`).
-- **Why:** Live HTTP checks (2026-12-08) returned `404` across `crates.io`, `PyPI`, `npm`, and `github.com/bellhop-ai`, whereas bare `bellhop` is occupied on PyPI/crates.io and PyPI's `bellhop-py` + Acoustic Toolbox already install `bellhop` on `$PATH` (`bh` is also taken on PyPI).
+### D1. Package & Binary Name: `bellhop-ai` (GitHub Repo: `bellhop`)
+- **Decision:** Keep the GitHub repository name as **`bellhop`**, while adopting **`bellhop-ai`** for the installable package name (`crates.io` / `PyPI` / `npm` / `Homebrew`) and primary CLI binary (`bellhop-ai`).
+- **Why:** Having multiple GitHub repos share a short memorable name (`bellhop`) is normal and fine, whereas installable package registries and `$PATH` must not collide: live HTTP checks (2026-12-08) returned `404` for `bellhop-ai` across `crates.io`, `PyPI`, and `npm`, whereas bare `bellhop` is occupied on PyPI/crates.io and PyPI's `bellhop-py` + Acoustic Toolbox already install `bellhop` on `$PATH` (`bh` is also taken on PyPI).
 
 ### D2. Core Language & Crate Architecture: Pure-Rust `bellhop-core` + `bellhop-cli`
 - **Decision:** Build `v0.1` as a two-crate **synchronous pure-Rust workspace** (`bellhop-core` library + thin `bellhop-cli` binary, zero mandatory C/C++ deps on default features), keeping Python 3.12+ strictly inside `eval/` for `Harbor` / `ImpossibleBench`.
@@ -68,10 +68,9 @@
 
 ## 2. Next Actions & Deferred Research
 
-1. **Immediate Next Steps (`v0.1` Kickoff):**
-   - Update `docs/BLUEPRINT.md` to match the finalized Rust `v0.1`–`v2.0` architecture (`bellhop-ai`).
-   - Install Rust (`winget install Rustlang.Rustup`) and scaffold the two-crate Rust workspace (`bellhop-core` + `bellhop-cli`) for `v0.1` (`verify`, `preflight`, `handoff`, `digest`/`check-claims`, `doctor`/`selftest`).
-   - Reserve `bellhop-ai` / `bellhop-ai-core` on GitHub / `crates.io` / `PyPI` / `npm` prior to public launch.
+1. **Immediate Next Steps (`v0.1` -> `v0.2`):**
+   - `v0.1` core Rust workspace (`bellhop-core` + `bellhop-cli`: `init`, `trust`, `verify`, `preflight`, `handoff`, `digest`/`check-claims`, `doctor`/`selftest`) is built and tested on `feat/phase1-core`.
+   - Reserve `bellhop-ai` / `bellhop-ai-core` on `crates.io` / `PyPI` / `npm` prior to public launch (keeping the GitHub repository named `bellhop`).
 2. **Deferred to Future Research Round (before `v0.3`/`v2.0`):**
    - Anti-"meat-proxy" & novice-aligned prompt UX patterns (how diff review focus cues and grounded starter prompts reduce automation bias).
    - Low-maintenance catalog design (`perks.toml` / `models.dev`-style registry) and non-annoying situational nudge UX for non-CLI subscription perks (Web Deep Research, Google Colab, NotebookLM, Flow/image gen, monthly AI Studio/API credits).
