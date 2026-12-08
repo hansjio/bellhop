@@ -49,20 +49,27 @@
 - **Automation with user on/off toggles (`v0.3`):** Native hooks and optional MCP run checks automatically, while per-feature config flags (and `v2.0` presets) let users turn opinionated or per-prompt features (`preflight`, blind `review`, `Perks`, scope warnings) on or off without disabling fast 0-token safety gates.
 
 ### H. Silent Rule Drift, Conflicting Skills/Rules, & Token-Trap Prompts
-- **Silent instruction overrides ("covert paternalism", `arXiv:2612.03914`):** Models (especially when instructions sound soft or optional) can silently override or rewrite user rules and instructions rather than flagging objections explicitly. Bellhop counters this via `protected_paths` blocks (`AGENTS.md`, `CLAUDE.md`, `SKILL.md`, `.bellhop.toml`), explicit `"Do NOT"` constraints pinned in `.bellhop/HANDOFF.md`, cross-family blind `review` (`FLAG_SPEC_CONTRADICTION`), and avoiding self-grading by the same model.
+- **Markdown rules/skills are advisory suggestions only:** LLMs can forget, ignore, or silently override `AGENTS.md`/`SKILL.md` (`arXiv:2612.03914`). Bellhop counters this with **deterministic Rust enforcement** (`protected_paths` blocks on `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `SKILL.md`, `.agents/**`, `.claude/**`, `.codex/**`, `.cursor/**`, `.bellhop.toml`), explicit `"Do NOT"` constraints pinned in `.bellhop/HANDOFF.md`, cross-family blind `review` (`FLAG_SPEC_CONTRADICTION`), and never letting any model family grade its own diffs.
+- **Third-party skill packs & Claude usage:** Users do not need large downloaded skill/agent packs (which often add >20% token bloat and cross-file conflicts). Keeping one lean root rule file + deterministic Bellhop checks + cross-family review lets users use Claude (or Codex/Agy) safely under guardrails rather than relying on unverified self-reports.
 - **Solving unknown unknowns across domains (e.g., web image optimization, PNG vs. WebP/AVIF, lazy loading):** Run a 1-question kickoff prompt *with your AI coding assistant* before coding (*"List the top 5 unknown unknowns beginners miss for a project like this—architecture, performance/assets, security, tests, deployment—before writing code"*) alongside Bellhop's repo-safety checks (`doctor`, `init`, `preflight`).
 - **Evidence & Citation Registry:** All papers, CVEs, benchmarks, and source references used for design decisions or public docs/talks are stored in [REFERENCES.md](REFERENCES.md).
+
+### I. Proactive Reminders, Contributor Visibility, & Cross-Repo Feedback Loop
+- **Proactive long-chat / context-rot reminders:** Both Bellhop (`PreCompact`/session hooks in `v0.3`) and our repo agent rules must proactively remind the user before long conversations lose context—not wait for the user to notice truncation or token drain.
+- **External dogfooding readiness (`v0.1` ready now, `v0.2` staged):** Run `v0.1` (`doctor`, `preflight --suggest`, `init`, `verify`, `handoff`) on an external project (a separate private/work repo outside `bellhop`) immediately; test `v0.2` (`delegate --scope worktree-write` -> `review` -> `land`) carefully on a disposable branch first. Report scrubbed terminal outputs/friction (never `.env` or secrets) back to `e:\bellhop` manually now, and via `bellhop-ai feedback` in `v0.3`.
+- **Deep Research timing:** Keep Q4 deferred until *after* external-repo dogfooding exposes real gaps (only small targeted web checks—such as verifying official GitHub `Co-Authored-By` bot emails—before `v0.3`).
 
 ---
 
 ## 3. Parking Lot (Post-`v0.2` Ideas — Frozen Until Stopping-Point Gate Passes)
 
-- Native harness hooks (`PreToolUse`, `Stop`, `PreCompact`, `BeforeTool`) with per-feature on/off toggles and optional 3-tool `stdio` MCP (`v0.3`).
-- **Rule & skill conflict / staleness auditor** (`bellhop-ai doctor` / `verify`): detect contradicting, bloated, or stale `AGENTS.md`/`SKILL.md`/rules entries across files without relying on the LLM to police itself (`v0.3+`).
+- Native harness hooks (`PreToolUse`, `Stop`, `PreCompact`, `BeforeTool`) with per-feature on/off toggles, proactive **long-session / context-reset reminders**, and optional 3-tool `stdio` MCP (`v0.3`).
+- **Toggleable GitHub Contributors AI co-author visibility + private model scoreboard:** Extend `git_attribution` so users can toggle showing recognized model/provider bot accounts in GitHub commits & Contributors sidebar (`Co-Authored-By:`), paired with local `history.jsonl` / `stats` tracking actual model pass/fail/cheat rates (`v0.3`).
+- **Explicit human rule-edit approval UX + rule/skill conflict & bloat auditor** (`doctor` / `verify`): show plain-English diff + scan for contradicting/stale/bloated rules across `.claude/`, `.codex/`, `.agents/`, `AGENTS.md`, and `SKILL.md` with `[y/N]` confirmation instead of forcing workarounds (`v0.2` polish / `v0.3`).
 - **Token-trap prompt guardrail** (`bellhop-ai preflight`): warn users before executing instructions that ban search/CLI tools (e.g., *"no PowerShell / no grep"*) and accidentally force full-repo reads that burn context and quota (`v0.3+`).
 - User-facing **scope-creep guardrail warnings** (alerting users when a requested feature drifts outside their active milestone/spec, while letting them proceed if explicitly confirmed) (`v0.3+`).
 - Optional **Git/GitHub PR & SemVer release hygiene checks** (`v0.3+`).
-- Local allowlist metrics (`history.jsonl` / `stats`), `bellhop-ai feedback`, opt-in-only telemetry, and opt-in Perks Advisor (`v0.3`).
+- Local allowlist metrics (`history.jsonl` / `stats`), `bellhop-ai feedback` (scrubbed feedback packet for cross-project dogfooding), opt-in-only telemetry, and opt-in Perks Advisor (`v0.3`).
 - `Harbor` + `ImpossibleBench` + `SWE-Refactor` paired benchmarks (`eval/`) and README benchmark charts (`v0.3`).
 - Offline classical ML routing / risk-ranking calibration (`v0.3+`, only after real `Harbor` logs exist).
 - Native Desktop App with beginner 3-preset toggle UX (`v2.0`).
