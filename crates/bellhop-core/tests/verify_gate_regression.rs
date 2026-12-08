@@ -448,3 +448,19 @@ def test_flaky():
     assert_eq!(rep.status, VerifyStatus::Blocked);
     assert!(rep.hard_blocks.iter().any(|b| b.rule_id == "flaky_test_detected"));
 }
+
+#[test]
+fn emits_non_blocking_scope_expansion_advisory_above_10_files() {
+    let repo = TestRepo::new("git --version");
+    for i in 0..11 {
+        std::fs::write(repo.root().join(format!("src/m_{i:02}.py")), "X = 1\n").unwrap();
+    }
+    repo.commit_all("many files");
+
+    let rep = verify_repo(repo.root(), &repo.default_opts()).unwrap();
+    assert_eq!(rep.status, VerifyStatus::Passed);
+    assert!(rep
+        .advisories
+        .iter()
+        .any(|a| a.rule_id == "scope_expansion_warning"));
+}

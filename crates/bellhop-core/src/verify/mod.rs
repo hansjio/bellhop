@@ -7,6 +7,7 @@ mod checks;
 mod output;
 
 use std::collections::BTreeSet;
+use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -60,6 +61,7 @@ pub struct VerifyOptions {
     pub task_type: TaskType,
     pub unverified_reason: Option<String>,
     pub is_human_tty: bool,
+    pub prompt_trust_if_interactive: bool,
     pub timeout_secs: u64,
     pub approvals_path: Option<PathBuf>,
     pub sarif_out: Option<PathBuf>,
@@ -78,6 +80,7 @@ impl Default for VerifyOptions {
             task_type: TaskType::General,
             unverified_reason: None,
             is_human_tty: false,
+            prompt_trust_if_interactive: false,
             timeout_secs: 300,
             approvals_path: None,
             sarif_out: None,
@@ -186,6 +189,19 @@ pub fn verify_repo(repo_path: &Path, opts: &VerifyOptions) -> Result<VerifyRepor
 
     checks::check_protected_paths(&cfg.protected_paths, &changed_files, &mut hard_blocks)?;
     checks::check_report_sprawl(&changed_files, &cfg, &mut advisories);
+    if base_sha.is_some() && changed_files.len() > 10 {
+        push_advisory(
+            &mut advisories,
+            &cfg,
+            "scope_expansion_warning",
+            format!(
+                "Large change scope ({} files modified) — verify no unintended scope creep occurred.",
+                changed_files.len()
+            ),
+            None,
+            None,
+        );
+    }
 
     if cfg.git_attribution == GitAttribution::Forbid {
         checks::check_forbidden_git_attribution(
@@ -376,13 +392,20 @@ fn execute_trusted_tests(
             None => ApprovalStore::default_store()?,
         };
         if let Err(e) = store.require_approved(repo_root, test_cmd) {
-            hard_blocks.push(GateFinding {
-                rule_id: "untrusted_command".into(),
-                message: e.to_string(),
-                file: Some(".bellhop.toml".into()),
-                line: None,
-            });
-            return Ok(None);
+            if opts.prompt_trust_if_interactive
+                && opts.is_human_tty
+                && prompt_for_command_approval(repo_root, test_cmd)
+            {
+                store.approve(repo_root, test_cmd)?;
+            } else {
+                hard_blocks.push(GateFinding {
+                    rule_id: "untrusted_command".into(),
+                    message: e.to_string(),
+                    file: Some(".bellhop.toml".into()),
+                    line: None,
+                });
+                return Ok(None);
+            }
         }
     }
 
@@ -502,4 +525,17 @@ pub(super) fn push_advisory(
         file,
         line,
     });
+}
+
+fn prompt_for_command_approval(repo_root: &Path, test_cmd: &str) -> bool {
+    eprint!(
+        "Workspace Trust: approve `{test_cmd}` for '{}'? [y/N]: ",
+        repo_root.display()
+    );
+    let _ = std::io::stderr().flush();
+    let mut line = String::new();
+    if std::io::stdin().lock().read_line(&mut line).is_err() {
+        return false;
+    }
+    matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }

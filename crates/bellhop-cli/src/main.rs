@@ -309,6 +309,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 },
                 unverified_reason: if unverified { reason } else { None },
                 is_human_tty,
+                prompt_trust_if_interactive: is_human_tty && !json,
                 timeout_secs: timeout,
                 approvals_path: None,
                 sarif_out: sarif,

@@ -37,3 +37,13 @@
 - **GitHub repo name:** Keep **`bellhop`**.
 - **Installable package & CLI binary:** **`bellhop-ai`** (`crates.io` / `PyPI` / `npm` / `$PATH`) to avoid collisions with existing `bellhop` tools.
 - **README visuals & benchmarks:** Use Mermaid diagrams + real CLI examples for `v0.1`; add `Harbor` charts at `v0.3` and Desktop App screenshots at `v2.0` once real benchmarks and UI exist.
+
+---
+
+## 3. Parking Lot (Post-`v0.2` Ideas — Frozen Until Stopping-Point Gate Passes)
+
+- Native harness hooks (`PreToolUse`, `Stop`, `PreCompact`, `BeforeTool`) and optional 3-tool `stdio` MCP (`v0.3`).
+- Local allowlist metrics (`history.jsonl` / `stats`), `bellhop-ai feedback`, opt-in-only telemetry, and opt-in Perks Advisor (`v0.3`).
+- `Harbor` + `ImpossibleBench` + `SWE-Refactor` paired benchmarks (`eval/`) and README benchmark charts (`v0.3`).
+- Offline classical ML routing / risk-ranking calibration (`v0.3+`, only after real `Harbor` logs exist).
+- Native Desktop App (`v2.0`).

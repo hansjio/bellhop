@@ -60,9 +60,12 @@
 - Never embeds a code editor or competing chat composer.
 - Never silently phones home with cloud telemetry.
 
-### D7. Engineering & Research Workflow Rules
+### D7. Engineering, Stopping-Point, & Anti-Scope-Creep Rules
 - Proactively run `search_web` and draft Deep Research prompts before building unfamiliar capabilities, security boundaries, errors, or shifting CLI specs.
-- Keep `README.md` strictly aligned with what is actually implemented and tested; dogfood `v0.1` privately -> small dev alpha -> public launch only after real Harbor/FPR evidence.
+- Keep `README.md` strictly aligned with what is actually implemented and tested; dogfood privately -> small dev alpha -> public launch only after real Harbor/FPR evidence.
+- **Anti-Scope-Creep & Stopping-Point Gate:**
+  1. New feature ideas go into [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md) under *"Parking Lot"*—never implemented mid-milestone unless fixing a blocking defect or tiny (`<= 25` LOC) deterministic safeguard.
+  2. Never bump a SemVer milestone (`v0.2.0`, `v0.3.0`, etc.) or start the next milestone until: (a) 3-OS CI (`windows`, `ubuntu`, `macos`) passes, (b) real external tools (not only mocks) pass end-to-end, and (c) human dogfooding validates an external repository.
 
 ---
 
