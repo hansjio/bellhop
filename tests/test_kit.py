@@ -873,7 +873,7 @@ def test_no_forbidden_words():
 
     matches = []
     for root, dirs, files in os.walk(KIT_ROOT):
-        dirs[:] = [d for d in dirs if d not in {".git", ".tmp", ".worktrees"}]
+        dirs[:] = [d for d in dirs if d not in {".git", ".tmp", ".worktrees", "target", ".bellhop", ".pytest_cache", "__pycache__"}]
         for file in files:
             if "queue" in root and "tasks" in root and file != ".gitkeep":
                 continue
@@ -893,7 +893,7 @@ def test_no_forbidden_words():
 def test_ps1_files_ascii_only():
     non_ascii = []
     for root, dirs, files in os.walk(KIT_ROOT):
-        dirs[:] = [d for d in dirs if d not in {".git", ".tmp", ".worktrees"}]
+        dirs[:] = [d for d in dirs if d not in {".git", ".tmp", ".worktrees", "target", ".bellhop", ".pytest_cache", "__pycache__"}]
         for file in files:
             if file.endswith(".ps1"):
                 path = Path(root) / file

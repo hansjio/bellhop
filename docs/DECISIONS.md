@@ -29,7 +29,7 @@
 ### D4. Staged Release Roadmap (`v0.1` -> `v2.0`) — Truth Gate + Handoff First
 - **`v0.1` — Standalone Truth Gate, Pre-Flight Gap Check, & Dual-Track Handoff:**
   - `bellhop-ai verify` (Two-Tier Gate: **Tier-1 Hard Blocks** vs. **Tier-2 Advisory Warnings**, polyglot outcome normalization), Workspace Trust (`~/.config/bellhop-ai/approvals.toml` SHA-256 command approval), human-TTY-only `--unverified --reason ...` escape hatch, and fork-safe `verify --ci`.
-  - Pre-Flight Gap Check (catches missing acceptance checks / risky scope with 1–3 crisp questions before coding starts).
+  - Pre-Flight Gap Check (catches missing acceptance checks / risky scope with 1–3 crisp questions before coding starts, plus zero-token repo-grounded starter prompt suggestions for novices via `preflight`/`handoff`).
   - Dual documentation: `<2 KB` AI `.bellhop/HANDOFF.md` + orderly plain-English Human Digest (`WORK_LOG.md` / anchored ADRs checked via `check_claims`).
   - `bellhop-ai doctor` (billing/API-key leak audit, invisible-Unicode rules scanner) + 1-command `selftest` proving Bellhop works locally.
   - Baseline adversarial cheat-test regression suite.
@@ -39,6 +39,7 @@
   - **Isolated Worktrees & Landing:** Short Windows worktree roots (`<= 240` path guard), `-c gc.auto=0 -c maintenance.auto=false`, Win32 Job Objects / POSIX `killpg`, Tier-1 adapters (`claude`, `codex`, `agy`, local `oMLX`/`Ollama`/`LM Studio`), and atomic `bellhop-ai land` (3-arg `git update-ref` CAS + mandatory re-verify after rebase).
 - **`v0.3` — Hooks, Thin MCP, Scoreboard, Perks Advisor, & Empirical Harbor Benchmarks:**
   - Native hooks + optional 3-tool MCP + local allowlist-only `history.jsonl` / `stats` (showing honest *"With vs. Without Bellhop AI"* metrics: blocked cheats/bugs, offloaded turns, reset chats saved) + `bellhop-ai feedback` (scrubbed local friction log) + `Harbor` paired ablations.
+  - **Opt-In-Only Telemetry & Verified Auto-Updates (`v0.3+` / `v1.0+`):** Telemetry/crash/rule-friction sharing defaults strictly to **OFF** and requires explicit user opt-in (allowlist-only anonymized counts/rule IDs, never source code, paths, secrets, or prompts). Updates use signed/checksum-verified releases (`cargo-dist` + GitHub Attestations) via explicit `bellhop-ai update` or opt-in version checks without silently mutating repo `.bellhop.toml`.
   - **Subscription Capabilities / Perks Advisor (`v0.3+`, opt-in):** Lightweight dated catalog (`last_verified` + official plan doc links) mapping user-declared plans (e.g., Google AI Pro -> Gemini Web Deep Research / `agy` / Colab; ChatGPT Plus -> Web Deep Research / Codex; Claude -> Max API credits / Desktop; local LLMs) to gentle, 0-token situational nudges (*"Consider Web Deep Research before deciding"* / *"Offload heavy ML run to Colab/local GPU"*). Opt-in refresh only (`never` silent background scraping; clearly marks unverified/stale dates).
 - **`v1.0` — Contract Freeze & 3-OS Certification.**
 - **`v2.0` — Native Desktop App (Explicitly NO Browser Tab):**
@@ -47,7 +48,7 @@
 
 ### D5. Anti-Echo-Chamber, Refusal, & Git Attribution Policies
 - **Blind Cross-Family Review:** Strip worker narratives/reports before second review (`MARCH` information-asymmetry principle); pass only task spec, raw `git diff`, and raw host-run test output with an adversarial bug-hunting prompt. Never average away reviewer disagreements. Ground task briefs and docs against real symbols via `check_claims`.
-- **Two-Tier Gate Calibration:** Hard-block only deterministic tampering (`<= 0.1%` FPR target); surface stylistic/refactor heuristics (`skip` with reason, assertion ratios, broad `except`) as advisories. Never print `"SAFE TO MERGE"`.
+- **Two-Tier Gate Calibration:** Hard-block only deterministic tampering (`<= 0.1%` FPR target); surface stylistic/refactor heuristics (`skip` with reason, assertion ratios, broad `except`) as advisories. Never print `"SAFE TO MERGE"`. Surface 1–2 pointed human review questions based on changed surfaces (anti-"meat-proxy" human judgment cues) alongside collapsed worker narratives.
 - **Provider Refusals:** Surface refusals cleanly and allow user-controlled provider switching or user-clarified benign context. **Explicitly forbidden:** Automated guardrail-evasion prompt-splitting.
 - **Configurable Git Attribution (`git_attribution`):** Per-repo setting supporting `off` (default clean commits), `forbid` (hard-blocks `Co-Authored-By`/`Generated with`), `trailer` (`Assisted-By:` via `git interpret-trailers`), or `co-author` (`Co-Authored-By:`).
 
@@ -72,5 +73,7 @@
    - Install Rust (`winget install Rustlang.Rustup`) and scaffold the two-crate Rust workspace (`bellhop-core` + `bellhop-cli`) for `v0.1` (`verify`, `preflight`, `handoff`, `digest`/`check-claims`, `doctor`/`selftest`).
    - Reserve `bellhop-ai` / `bellhop-ai-core` on GitHub / `crates.io` / `PyPI` / `npm` prior to public launch.
 2. **Deferred to Future Research Round (before `v0.3`/`v2.0`):**
+   - Anti-"meat-proxy" & novice-aligned prompt UX patterns (how diff review focus cues and grounded starter prompts reduce automation bias).
    - Low-maintenance catalog design (`perks.toml` / `models.dev`-style registry) and non-annoying situational nudge UX for non-CLI subscription perks (Web Deep Research, Google Colab, NotebookLM, Flow/image gen, monthly AI Studio/API credits).
    - Final `v2.0` Desktop UI validation spike (`Tauri v2` Linux WebKitGTK vs `GPUI`+`gpui-kit` / `Iced 0.14+` accessibility & diff rendering) before building `v2.0` screens.
+   - Offline classical ML routing / Tier-2 risk-ranking calibration using `eval/` `Harbor` logs (strictly after simple deterministic rules + `Harbor` baseline data exist).

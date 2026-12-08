@@ -1,0 +1,26 @@
+[workspace]
+members = [
+    "crates/bellhop-core",
+    "crates/bellhop-cli",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.89"
+
+[workspace.dependencies]
+anstream = "1.0"
+clap = { version = "4.6", features = ["derive"] }
+dunce = "1.0"
+process-wrap = { version = "11.0", features = ["std"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_ignored = "0.1"
+serde_json = "1.0"
+sha2 = "0.11"
+strsim = "0.11"
+tempfile = "3.20"
+thiserror = "2.0"
+toml = "1.0"
