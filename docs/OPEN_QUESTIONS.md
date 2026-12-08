@@ -37,13 +37,25 @@
 - **GitHub repo name:** Keep **`bellhop`**.
 - **Installable package & CLI binary:** **`bellhop-ai`** (`crates.io` / `PyPI` / `npm` / `$PATH`) to avoid collisions with existing `bellhop` tools.
 - **README visuals & benchmarks:** Use Mermaid diagrams + real CLI examples for `v0.1`; add `Harbor` charts at `v0.3` and Desktop App screenshots at `v2.0` once real benchmarks and UI exist.
+- **Semantic Versioning (`SemVer`) & doc updates:** Follow strict SemVer (`0.1.x` patches -> `0.2.0` after external dogfooding + PR merge -> `0.3.0` -> `1.0.0`). Update `README.md`, `Cargo.toml`, and `WORK_LOG.md` (via `bellhop-ai digest`) with every release.
+
+### F. Git, GitHub PRs, & Primary Agent Workflow
+- **Repo branching workflow:** Work on feature branches (`feat/...`, `fix/...`), open a **Pull Request** into `main`, require 3-OS CI (`ci.yml`) + PR `bellhop-ai verify --ci` to pass before merging, and enable GitHub Branch Protection on `main`. External contributors use forks + PRs; direct pushes to `main` are avoided once CI exists.
+- **Switching primary agent to Codex:** Once you switch primary coding work to Codex, enforce cross-family blind review (`bellhop-ai review` via `claude` after `claude auth login`, or `agy`) so Codex never grades its own work.
+- **Repo layout & `.gitignore` clarity:** Keep compiled outputs (`target/`), session scratch (`.bellhop/`, `.worktrees/`, `.tmp/`), caches (`.pytest_cache/`, `__pycache__/`), and personal `kit.settings.json` gitignored. Legacy PowerShell kit files (`queue/`, `templates/`, `install.ps1`, `tests/test_kit.py`) remain tracked until `v0.2` external dogfooding validates replacement.
+
+### G. Dogfooding Guardrails & Automation Controls
+- **Avoid dogfooding blind spots:** Pair internal dogfooding on `e:\bellhop` with testing on separate external projects (e.g., an unrelated repo), run 3-OS GitHub Actions CI (`ubuntu-latest`, `macos-latest`, `windows-latest`), and honor the D7 stopping-point gate in `docs/DECISIONS.md` to prevent feature creep.
+- **Automation with user on/off toggles (`v0.3`):** Native hooks and optional MCP run checks automatically, while per-feature config flags (and `v2.0` presets) let users turn opinionated or per-prompt features (`preflight`, blind `review`, `Perks`, scope warnings) on or off without disabling fast 0-token safety gates.
 
 ---
 
 ## 3. Parking Lot (Post-`v0.2` Ideas — Frozen Until Stopping-Point Gate Passes)
 
-- Native harness hooks (`PreToolUse`, `Stop`, `PreCompact`, `BeforeTool`) and optional 3-tool `stdio` MCP (`v0.3`).
+- Native harness hooks (`PreToolUse`, `Stop`, `PreCompact`, `BeforeTool`) with per-feature on/off toggles and optional 3-tool `stdio` MCP (`v0.3`).
+- User-facing **scope-creep guardrail warnings** (alerting users when a requested feature drifts outside their active milestone/spec, while letting them proceed if explicitly confirmed) (`v0.3+`).
+- Optional **Git/GitHub PR & SemVer release hygiene checks** (`v0.3+`).
 - Local allowlist metrics (`history.jsonl` / `stats`), `bellhop-ai feedback`, opt-in-only telemetry, and opt-in Perks Advisor (`v0.3`).
 - `Harbor` + `ImpossibleBench` + `SWE-Refactor` paired benchmarks (`eval/`) and README benchmark charts (`v0.3`).
 - Offline classical ML routing / risk-ranking calibration (`v0.3+`, only after real `Harbor` logs exist).
-- Native Desktop App (`v2.0`).
+- Native Desktop App with beginner 3-preset toggle UX (`v2.0`).
