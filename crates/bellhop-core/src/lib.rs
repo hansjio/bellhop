@@ -1,8 +1,11 @@
 //! Core library for `bellhop-ai` (`v0.1`).
 
 pub mod config;
+pub mod doctor;
 pub mod git;
+pub mod handoff;
 pub mod init;
+pub mod preflight;
 pub mod process;
 pub mod test_normalizer;
 pub mod trust;

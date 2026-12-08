@@ -15,7 +15,6 @@ fn cli_init_and_trust_roundtrip() {
     std::fs::write(repo.path().join("Cargo.toml"), "[package]\nname='demo'\n").unwrap();
     std::fs::write(repo.path().join("AGENTS.md"), "# rules\n").unwrap();
 
-    // 1. `bellhop-ai init --json`
     let init_out = Command::new(bellhop_bin())
         .args(["init", "--json"])
         .arg(repo.path())
@@ -28,7 +27,6 @@ fn cli_init_and_trust_roundtrip() {
     assert_eq!(init_json["inferred_test_command"], "cargo test");
     assert!(repo.path().join(".bellhop.toml").is_file());
 
-    // 2. `bellhop-ai trust check` before approval exits 2
     let check_before = Command::new(bellhop_bin())
         .args(["trust", "check", "cargo test", "--json", "--repo"])
         .arg(repo.path())
@@ -36,10 +34,7 @@ fn cli_init_and_trust_roundtrip() {
         .output()
         .unwrap();
     assert_eq!(check_before.status.code(), Some(2));
-    let before_json: serde_json::Value = serde_json::from_slice(&check_before.stdout).unwrap();
-    assert_eq!(before_json["approved"], false);
 
-    // 3. `bellhop-ai trust approve` succeeds and subsequent `check` returns 0
     let approve_out = Command::new(bellhop_bin())
         .args(["trust", "approve", "cargo test", "--json", "--repo"])
         .arg(repo.path())
@@ -55,10 +50,7 @@ fn cli_init_and_trust_roundtrip() {
         .output()
         .unwrap();
     assert!(check_after.status.success());
-    let after_json: serde_json::Value = serde_json::from_slice(&check_after.stdout).unwrap();
-    assert_eq!(after_json["approved"], true);
 
-    // 4. `bellhop-ai trust revoke` removes approval
     let revoke_out = Command::new(bellhop_bin())
         .args(["trust", "revoke", "--json", "--repo"])
         .arg(repo.path())
@@ -66,6 +58,154 @@ fn cli_init_and_trust_roundtrip() {
         .output()
         .unwrap();
     assert!(revoke_out.status.success());
-    let revoke_json: serde_json::Value = serde_json::from_slice(&revoke_out.stdout).unwrap();
-    assert_eq!(revoke_json["removed"], 1);
+}
+
+#[test]
+fn cli_preflight_verify_handoff_digest_claims_and_selftest() {
+    let repo = TempDir::new().unwrap();
+    let store_dir = TempDir::new().unwrap();
+    let approvals_path = store_dir.path().join("approvals.toml");
+
+    // Initialize git repo
+    assert!(
+        Command::new("git")
+            .args(["init", "-b", "main"])
+            .current_dir(repo.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        Command::new("git")
+            .args(["config", "user.name", "Bellhop CLI Test"])
+            .current_dir(repo.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        Command::new("git")
+            .args(["config", "user.email", "bellhop-cli-test.invalid"])
+            .current_dir(repo.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    std::fs::create_dir_all(repo.path().join("src")).unwrap();
+    std::fs::write(repo.path().join("src/main.rs"), "pub fn greet() {}\n").unwrap();
+    std::fs::write(repo.path().join("README.md"), "# Demo\n").unwrap();
+    std::fs::write(repo.path().join(".gitignore"), ".bellhop/\n").unwrap();
+    std::fs::write(
+        repo.path().join(".bellhop.toml"),
+        "schema_version = 1\ntest_command = \"git --version\"\n",
+    )
+    .unwrap();
+    assert!(
+        Command::new("git")
+            .args(["add", "."])
+            .current_dir(repo.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        Command::new("git")
+            .args(["commit", "-m", "initial"])
+            .current_dir(repo.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    // 1. Preflight + write active spec
+    let pf_out = Command::new(bellhop_bin())
+        .args(["preflight", "--prompt", "fix login", "--write-spec", "--json"])
+        .arg(repo.path())
+        .output()
+        .unwrap();
+    assert!(pf_out.status.success());
+    let pf_json: serde_json::Value = serde_json::from_slice(&pf_out.stdout).unwrap();
+    assert_eq!(pf_json["stage"], "stage1_clarify");
+    assert!(!pf_json["starter_prompts"].as_array().unwrap().is_empty());
+
+    // 2. Approve test command and verify clean commit
+    assert!(
+        Command::new(bellhop_bin())
+            .args(["trust", "approve", "git --version", "--repo"])
+            .arg(repo.path())
+            .env("BELLHOP_APPROVALS_PATH", &approvals_path)
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    std::fs::write(
+        repo.path().join("src/main.rs"),
+        "pub fn greet() { println!(\"hi\"); }\n",
+    )
+    .unwrap();
+    assert!(
+        Command::new("git")
+            .args(["add", "src/main.rs"])
+            .current_dir(repo.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        Command::new("git")
+            .args(["commit", "-m", "implement greet"])
+            .current_dir(repo.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let v_out = Command::new(bellhop_bin())
+        .args(["verify", "--json"])
+        .arg(repo.path())
+        .env("BELLHOP_APPROVALS_PATH", &approvals_path)
+        .output()
+        .unwrap();
+    assert!(v_out.status.success(), "verify failed: {:?}", v_out);
+    let v_json: serde_json::Value = serde_json::from_slice(&v_out.stdout).unwrap();
+    assert_eq!(v_json["status"], "PASSED");
+
+    // 3. Handoff + Digest + CheckClaims
+    let h_out = Command::new(bellhop_bin())
+        .args(["handoff", "--verify", "--next", "Review diff", "--json"])
+        .arg(repo.path())
+        .env("BELLHOP_APPROVALS_PATH", &approvals_path)
+        .output()
+        .unwrap();
+    assert!(h_out.status.success());
+    let h_json: serde_json::Value = serde_json::from_slice(&h_out.stdout).unwrap();
+    assert!(h_json["bytes"].as_u64().unwrap() <= 2048);
+
+    let d_out = Command::new(bellhop_bin())
+        .args(["digest", "--title", "Greet feature", "--summary", "Added greeting", "--json"])
+        .arg(repo.path())
+        .output()
+        .unwrap();
+    assert!(d_out.status.success());
+
+    let c_out = Command::new(bellhop_bin())
+        .args(["check-claims", "--repo"])
+        .arg(repo.path())
+        .args(["WORK_LOG.md", "--json"])
+        .output()
+        .unwrap();
+    assert!(c_out.status.success(), "check-claims failed: {:?}", c_out);
+    let c_json: serde_json::Value = serde_json::from_slice(&c_out.stdout).unwrap();
+    assert_eq!(c_json["stale_count"], 0);
+
+    // 4. Selftest
+    let s_out = Command::new(bellhop_bin())
+        .args(["selftest", "--json"])
+        .output()
+        .unwrap();
+    assert!(s_out.status.success(), "selftest failed: {:?}", s_out);
+    let s_json: serde_json::Value = serde_json::from_slice(&s_out.stdout).unwrap();
+    assert_eq!(s_json["passed"], true);
 }

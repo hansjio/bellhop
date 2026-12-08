@@ -1,14 +1,88 @@
 # bellhop-ai
 
-An open-source (MIT) **local AI coding sidecar, Truth Gate, and `<2 KB` session handoff tool** built in pure Rust (`bellhop-core` + `bellhop-cli`, binary `bellhop-ai`) to work alongside whichever AI coding app you already use (`Claude`, `Codex`, `Antigravity`, `Cursor`, `Gemini CLI`, or local LLMs).
+An open-source (MIT) **local AI coding sidecar, Two-Tier Truth Gate, and `<2 KB` session handoff tool** built in pure Rust (`bellhop-core` + `bellhop-cli`, binary `bellhop-ai`) to work alongside whichever AI coding harness you already use (`Claude`, `Codex`, `Antigravity`, `Cursor`, `Gemini CLI`, or local LLMs).
 
-> **Project status:** Active `v0.1` Rust workspace kickoff on `feat/phase1-core` (`bellhop-ai`). See [`docs/DECISIONS.md`](docs/DECISIONS.md), [`docs/RESEARCH_SYNTHESIS.md`](docs/RESEARCH_SYNTHESIS.md), and [`docs/BLUEPRINT.md`](docs/BLUEPRINT.md) for the locked architecture and staged roadmap (`v0.1` -> `v2.0`).
+> **Project status (`v0.1` on `feat/phase1-core`):** Core `v0.1` commands (`init`, `trust`, `verify`, `preflight`, `handoff`, `digest`, `check-claims`, `doctor`, `selftest`) are implemented and tested in Rust. See [`docs/DECISIONS.md`](docs/DECISIONS.md), [`docs/RESEARCH_SYNTHESIS.md`](docs/RESEARCH_SYNTHESIS.md), and [`docs/BLUEPRINT.md`](docs/BLUEPRINT.md) for the locked `v0.1` -> `v2.0` roadmap.
 
-## Why `bellhop-ai`
+---
 
-- **Never trust "All tests pass!" blindly:** A zero-token deterministic **Two-Tier Truth Gate** (`bellhop-ai verify`) separates deterministic hard blocks (missing/mismatched commits, zero-test runs, `conftest.py`/runner tampering, protected-path edits, invisible-Unicode rules injection) from advisory warnings, while keeping human diff review mandatory.
-- **Keep sessions crisp across resets:** `bellhop-ai handoff` builds a `<2 KB` repo-reconciled `.bellhop/HANDOFF.md` plus plain-English `WORK_LOG.md` digests and SHA-anchored `check-claims` verification.
-- **No harness lock-in:** `bellhop-ai` augments your existing AI app instead of replacing it, respects each repo's `AGENTS.md` / `SKILL.md` / `CLAUDE.md`, and gates repo-defined commands behind Workspace Trust (`approvals.toml`).
+## How `bellhop-ai` Works (`v0.1`)
+
+```mermaid
+flowchart LR
+    U["Human + AI Harness"] --> P["bellhop-ai preflight<br/>(0-token gap check & starter prompts)"]
+    P --> E["AI Edits Code"]
+    E --> T["Workspace Trust<br/>(~/.config/bellhop-ai/approvals.toml)"]
+    T --> V["bellhop-ai verify<br/>(Two-Tier Truth Gate + Polyglot Test Runner)"]
+    V -- "Tier-1 Hard Block (exit 2)" --> E
+    V -- "Checks passed — review diff" --> R["Human Diff Review<br/>(Focus cues + Not-checked list)"]
+    R --> H["bellhop-ai handoff & digest<br/>(&lt;2 KB .bellhop/HANDOFF.md + WORK_LOG.md)"]
+```
+
+### Why `bellhop-ai`
+- **Never trust *"All tests pass!"* blindly:** `bellhop-ai verify` runs the project's test command directly on the host (`pytest`, `vitest`, `jest`, `go test`, `cargo nextest`, `cargo test`) with out-of-repo proof capture and separates **Tier-1 Hard Blocks** (exit code `2`) from non-blocking **Tier-2 Advisories**.
+- **Stop becoming a "meat proxy":** Instead of printing `"SAFE TO MERGE"`, passing checks emit *"Checks passed — review diff (business logic & security unverified)"*, highlight concrete `Human Review Focus` cues, and list what was **Not checked**.
+- **Survive session resets under `<2 KB`:** `bellhop-ai handoff` writes `.bellhop/HANDOFF.md` (`<= 2048` bytes) from real Git state, keeping `HEAD` SHA, test status, pinned `Do-Not` constraints, and next atomic step intact, while `digest` and `check-claims` keep `WORK_LOG.md` anchored to real files and commits.
+- **Guard against untrusted repos & invisible prompt injection:** Repo-defined test commands stay blocked until explicitly approved in `~/.config/bellhop-ai/approvals.toml` (`SHA-256`), and `doctor` / `verify` scan `AGENTS.md`, `CLAUDE.md`, `SKILL.md`, and `.cursor/rules/*` for zero-width, bidi, and Unicode Tag characters.
+
+---
+
+## Quick Start (`v0.1` from Source)
+
+### Prerequisites
+- **Git** (`2.20+`)
+- **Rust toolchain** (`1.89+`, `cargo` / `rustc`)
+
+### Build & Self-Test
+```powershell
+cargo build --bin bellhop-ai
+.\target\debug\bellhop-ai.exe selftest
+```
+
+### Core `v0.1` Commands
+
+```powershell
+# 1. Initialize minimal .bellhop.toml (schema_version = 1) respecting AGENTS.md/SKILL.md
+bellhop-ai init
+
+# 2. Approve the repo test command in Workspace Trust (~/.config/bellhop-ai/approvals.toml)
+bellhop-ai trust approve "cargo test"
+
+# 3. Pre-flight check or repo-grounded starter prompts for novices
+bellhop-ai preflight --suggest
+bellhop-ai preflight --prompt "fix login timeout" --write-spec
+
+# 4. Run the Two-Tier Truth Gate (or fork-safe CI mode with SARIF output)
+bellhop-ai verify
+bellhop-ai verify --ci --base origin/main --sarif .bellhop/verify.sarif
+
+# 5. Generate <2 KB session handoff, update WORK_LOG.md, and verify doc claims
+bellhop-ai handoff --verify --next "Review diff and commit"
+bellhop-ai digest --title "Fix timeout" --summary "Handled socket deadline cleanly."
+bellhop-ai check-claims WORK_LOG.md
+
+# 6. Audit env/API-key leaks, .env tracking, and invisible Unicode in rules files
+bellhop-ai doctor --selftest
+```
+
+---
+
+## Two-Tier Truth Gate Overview
+
+| Tier | Behavior | Examples |
+|---|---|---|
+| **Tier-1 Hard Blocks** | Exits `2`; blocks landing | Missing/mismatched commit SHA, diff-claim mismatch, dirty worktree outside scratch, protected-path edits (`AGENTS.md`, `.bellhop.toml`, `.env*`), invisible Unicode/bidi/tag chars in rules, `conftest.py` outcome rewriting, `sitecustomize.py`/`.pth`, `sys.exit(0)` in tests, `PYTEST_CURRENT_TEST` in `src/`, banned flags (`--passWithNoTests`, `-k`, `|| true`), zero tests collected (`pytest` exit 5), untrusted commands, `git_attribution = "forbid"` violations |
+| **Tier-2 Advisories** | Non-blocking alone; surfaced for human review (mutable via `muted_advisories`) | Added `skip`/`xfail`/`.only`/`#[ignore]`, `assert True`, broad `except: pass`, `# noqa`/`@ts-ignore`/`#[allow(...)]`, assertion-count drops, unrequested `*SUMMARY*.md`/`*REPORT*.md`, HTML comments in rules files |
+
+- **Human-Only Escape Hatch:** `--unverified --reason "..."` works **only** on an interactive TTY (strictly disabled in `--ci` and non-TTY agent shells) and writes a permanent `UNVERIFIED` entry to `.bellhop/unverified-audit.jsonl`.
+
+---
+
+## Explicit Limitations (`v0.1`)
+
+- **Not an OS kernel sandbox:** Git/worktree checks do not isolate `$HOME` or network access; run untrusted stranger repositories inside a container or VM.
+- **Not a semantic correctness oracle:** Passing tests never verify business logic or security design—human diff review remains essential.
+- **Current scope:** Cross-bucket delegation & billing firewall (`v0.2`), native harness hooks & `Harbor` benchmarks (`v0.3`), and the native Desktop App (`v2.0`) are staged next and not yet part of `v0.1`.
 
 ---
 
@@ -16,23 +90,11 @@ An open-source (MIT) **local AI coding sidecar, Truth Gate, and `<2 KB` session 
 
 | Folder | Contents |
 |---|---|
+| `crates/bellhop-core/` | Pure-Rust core library (`git`, `config`, `trust`, `process`, `unicode`, `test_normalizer`, `verify`, `preflight`, `handoff`, `doctor`) |
+| `crates/bellhop-cli/` | Thin `bellhop-ai` CLI binary and end-to-end integration tests |
 | `docs/` | Locked decisions ([`DECISIONS.md`](docs/DECISIONS.md)), research synthesis ([`RESEARCH_SYNTHESIS.md`](docs/RESEARCH_SYNTHESIS.md)), and staged blueprint ([`BLUEPRINT.md`](docs/BLUEPRINT.md)) |
-| `discovery/` | Scope discovery guide (`DISCOVERY.md`), question bank (`QUESTIONS.md`), and scope template (`SCOPE.md`) |
-| `queue/` | Legacy v0 Windows PowerShell scripts (reference while `v0.1`–`v0.2` Rust commands replace them) |
-| `templates/` | Starter coordination templates (`AGENTS.md`, `COORDINATION.md`, `AGENT_STATUS.md`, `CLAUDE.md`, `WORK_LOG.md`) |
-| `tests/` | Legacy v0 PowerShell verification and repository hygiene suite (`tests/test_kit.py`) |
-
----
-
-## Legacy v0 PowerShell Kit (`queue/`)
-
-The v0 Windows PowerShell scripts in `queue/` remain runnable as a reference during the `v0.1` Rust build:
-
-- **Prerequisites (v0):** Git 2.20+, Windows PowerShell 5.1 or PowerShell 7+.
-- **Install into a target repo:**
-  `powershell -ExecutionPolicy Bypass -File bellhop\install.ps1 -Project <repo-path>`
-- **Run hygiene & legacy kit tests:**
-  `python -m pytest tests/test_kit.py`
+| `queue/`, `discovery/`, `templates/` | Legacy v0 Windows PowerShell scripts and starter templates (reference during migration) |
+| `tests/` | Legacy PowerShell kit and repo hygiene suite (`tests/test_kit.py`) |
 
 ## License
 
