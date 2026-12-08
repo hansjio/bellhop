@@ -4,7 +4,10 @@ pub mod config;
 pub mod git;
 pub mod init;
 pub mod process;
+pub mod test_normalizer;
 pub mod trust;
+pub mod unicode;
+pub mod verify;
 
 use thiserror::Error;
 

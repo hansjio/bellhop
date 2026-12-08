@@ -1,12 +1,14 @@
 //! Thin CLI entry point for `bellhop-ai`.
 
+use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 
 use bellhop_core::init::init_repo;
 use bellhop_core::trust::ApprovalStore;
+use bellhop_core::verify::{TaskType, VerifyOptions, VerifyStatus, verify_repo};
 use bellhop_core::{BellhopError, Result};
 
 #[derive(Debug, Parser)]
@@ -18,6 +20,12 @@ use bellhop_core::{BellhopError, Result};
 struct Cli {
     #[command(subcommand)]
     command: Commands,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum CliTaskType {
+    General,
+    Bugfix,
 }
 
 #[derive(Debug, Subcommand)]
@@ -41,6 +49,48 @@ enum Commands {
     Trust {
         #[command(subcommand)]
         action: TrustAction,
+    },
+    /// Run the Two-Tier Deterministic Truth Gate against a repository.
+    Verify {
+        /// Target repository directory (default: current directory).
+        #[arg(default_value = ".")]
+        repo: PathBuf,
+        /// Base commit/branch ref for diff and fork-safe CI config loading.
+        #[arg(long)]
+        base: Option<String>,
+        /// Expected commit SHA to verify against HEAD.
+        #[arg(long)]
+        commit: Option<String>,
+        /// Allow expected commit SHA to be an ancestor rather than HEAD.
+        #[arg(long)]
+        allow_non_head: bool,
+        /// Allow uncommitted changes outside scratch during local iteration (disabled in --ci).
+        #[arg(long)]
+        allow_dirty: bool,
+        /// Fork-safe CI mode: reads `.bellhop.toml` from base ref and disables --unverified.
+        #[arg(long)]
+        ci: bool,
+        /// Task type (`bugfix` enables base-commit fail-to-pass verification when base is known).
+        #[arg(long, value_enum, default_value_t = CliTaskType::General)]
+        task_type: CliTaskType,
+        /// Human-TTY-only escape hatch recording an UNVERIFIED audit entry.
+        #[arg(long, requires = "reason")]
+        unverified: bool,
+        /// Explanation recorded in `.bellhop/unverified-audit.jsonl` when `--unverified` is set.
+        #[arg(long, requires = "unverified")]
+        reason: Option<String>,
+        /// Test command timeout in seconds.
+        #[arg(long, default_value_t = 300)]
+        timeout: u64,
+        /// Claimed changed file(s) to reconcile against `git diff` (repeatable).
+        #[arg(long = "claim-file")]
+        claim_files: Vec<String>,
+        /// Optional output path for SARIF 2.1.0 JSON report (primarily in `--ci`).
+        #[arg(long)]
+        sarif: Option<PathBuf>,
+        /// Emit machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -129,6 +179,102 @@ fn run(cli: Cli) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Commands::Trust { action } => run_trust(action),
+        Commands::Verify {
+            repo,
+            base,
+            commit,
+            allow_non_head,
+            allow_dirty,
+            ci,
+            task_type,
+            unverified,
+            reason,
+            timeout,
+            claim_files,
+            sarif,
+            json,
+        } => {
+            let is_human_tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+            let opts = VerifyOptions {
+                base_ref: base,
+                expected_commit: commit,
+                allow_non_head_commit: allow_non_head,
+                allow_dirty,
+                ci_mode: ci,
+                task_type: match task_type {
+                    CliTaskType::General => TaskType::General,
+                    CliTaskType::Bugfix => TaskType::Bugfix,
+                },
+                unverified_reason: if unverified { reason } else { None },
+                is_human_tty,
+                timeout_secs: timeout,
+                approvals_path: None,
+                sarif_out: sarif,
+                claimed_files: claim_files,
+            };
+            let report = verify_repo(&repo, &opts)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report).unwrap());
+            } else {
+                print_verify_report(&report);
+            }
+            Ok(ExitCode::from(report.exit_code()))
+        }
+    }
+}
+
+fn print_verify_report(report: &bellhop_core::verify::VerifyReport) {
+    anstream::println!("{}", report.headline);
+    anstream::println!(
+        "  repo: {}  head: {}{}",
+        report.repo_root.display(),
+        &report.head_sha[..report.head_sha.len().min(7)],
+        report
+            .branch
+            .as_deref()
+            .map(|b| format!(" ({b})"))
+            .unwrap_or_default()
+    );
+
+    if let Some(rec) = &report.test_receipt {
+        anstream::println!(
+            "  tests ({:?}): total={} passed={} failed={} errors={} skipped={} ({} ms)",
+            rec.runner,
+            rec.total,
+            rec.passed,
+            rec.failed,
+            rec.errors,
+            rec.skipped,
+            rec.duration_ms
+        );
+    }
+
+    if !report.hard_blocks.is_empty() {
+        anstream::println!("\nTier-1 Hard Blocks:");
+        for b in &report.hard_blocks {
+            anstream::println!("  - [{}] {}", b.rule_id, b.message);
+        }
+    }
+
+    if !report.advisories.is_empty() {
+        anstream::println!("\nTier-2 Advisories (non-blocking):");
+        for a in &report.advisories {
+            anstream::println!("  - [{}] {}", a.rule_id, a.message);
+        }
+    }
+
+    if !report.human_review_focus.is_empty() {
+        anstream::println!("\nHuman Review Focus:");
+        for item in &report.human_review_focus {
+            anstream::println!("  - {item}");
+        }
+    }
+
+    if report.status != VerifyStatus::Blocked {
+        anstream::println!("\nNot checked:");
+        for item in &report.not_checked {
+            anstream::println!("  - {item}");
+        }
     }
 }
 

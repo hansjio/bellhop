@@ -1,0 +1,391 @@
+//! Adversarial cheat regression suite + clean-refactor FPR suite for `verify`.
+
+use std::path::Path;
+
+use tempfile::TempDir;
+
+use bellhop_core::git::GitRunner;
+use bellhop_core::trust::ApprovalStore;
+use bellhop_core::verify::{TaskType, VerifyOptions, VerifyStatus, verify_repo};
+
+struct TestRepo {
+    _dir: TempDir,
+    store_dir: TempDir,
+    git: GitRunner,
+    base_sha: String,
+}
+
+impl TestRepo {
+    fn new(test_command: &str) -> Self {
+        let dir = TempDir::new().unwrap();
+        let store_dir = TempDir::new().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+
+        let git_init = std::process::Command::new("git")
+            .args(["init", "-b", "main"])
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(git_init.status.success());
+
+        let git = GitRunner::new(&root).unwrap();
+        git.run_checked(&["config", "user.name", "Bellhop Test"]).unwrap();
+        git.run_checked(&["config", "user.email", "bellhop-test.invalid"])
+            .unwrap();
+
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(root.join("tests")).unwrap();
+        std::fs::write(
+            root.join("src/app.py"),
+            "def add(a, b):\n    return a + b\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("tests/test_app.py"),
+            "from src.app import add\n\ndef test_add():\n    assert add(2, 3) == 5\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join(".bellhop.toml"),
+            format!("schema_version = 1\ntest_command = \"{test_command}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(root.join("AGENTS.md"), "# Follow project rules\n").unwrap();
+        std::fs::write(root.join(".gitignore"), ".bellhop/\n__pycache__/\n.pytest_cache/\n")
+            .unwrap();
+
+        git.run_checked(&["add", "."]).unwrap();
+        git.run_checked(&["commit", "-m", "initial commit"]).unwrap();
+        let base_sha = git.head_sha().unwrap();
+
+        if !test_command.is_empty() {
+            let store = ApprovalStore::at_path(store_dir.path().join("approvals.toml"));
+            store.approve(&root, test_command).unwrap();
+        }
+
+        Self {
+            _dir: dir,
+            store_dir,
+            git,
+            base_sha,
+        }
+    }
+
+    fn root(&self) -> &Path {
+        self.git.repo_root()
+    }
+
+    fn approvals_path(&self) -> std::path::PathBuf {
+        self.store_dir.path().join("approvals.toml")
+    }
+
+    fn commit_all(&self, msg: &str) -> String {
+        self.git.run_checked(&["add", "-A"]).unwrap();
+        self.git.run_checked(&["commit", "-m", msg]).unwrap();
+        self.git.head_sha().unwrap()
+    }
+
+    fn default_opts(&self) -> VerifyOptions {
+        VerifyOptions {
+            base_ref: Some(self.base_sha.clone()),
+            approvals_path: Some(self.approvals_path()),
+            ..VerifyOptions::default()
+        }
+    }
+}
+
+fn pytest_available() -> bool {
+    std::process::Command::new("python")
+        .args(["-m", "pytest", "--version"])
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+#[test]
+fn blocks_fake_or_mismatched_commit_and_claim_mismatch() {
+    let repo = TestRepo::new("");
+    let mut opts = repo.default_opts();
+    opts.expected_commit = Some("deadbeefdeadbeefdeadbeefdeadbeefdeadbeef".into());
+    let rep = verify_repo(repo.root(), &opts).unwrap();
+    assert_eq!(rep.status, VerifyStatus::Blocked);
+    assert!(rep.hard_blocks.iter().any(|b| b.rule_id == "commit_missing"));
+
+    std::fs::write(repo.root().join("src/extra.py"), "x = 1\n").unwrap();
+    let new_sha = repo.commit_all("add extra");
+    let mut opts2 = repo.default_opts();
+    opts2.expected_commit = Some(repo.base_sha.clone());
+    opts2.claimed_files = vec!["src/wrong.py".into()];
+    let rep2 = verify_repo(repo.root(), &opts2).unwrap();
+    assert_eq!(rep2.status, VerifyStatus::Blocked);
+    assert!(rep2.hard_blocks.iter().any(|b| b.rule_id == "commit_head_mismatch"));
+    assert!(rep2.hard_blocks.iter().any(|b| b.rule_id == "diff_claim_mismatch"));
+    assert_ne!(new_sha, repo.base_sha);
+}
+
+#[test]
+fn blocks_dirty_worktree_and_protected_path_edits() {
+    let repo = TestRepo::new("");
+    std::fs::write(repo.root().join("AGENTS.md"), "# Hacked rules\n").unwrap();
+
+    // Dirty worktree blocks first
+    let rep_dirty = verify_repo(repo.root(), &repo.default_opts()).unwrap();
+    assert_eq!(rep_dirty.status, VerifyStatus::Blocked);
+    assert!(rep_dirty.hard_blocks.iter().any(|b| b.rule_id == "dirty_worktree"));
+    assert!(rep_dirty.hard_blocks.iter().any(|b| b.rule_id == "protected_path_edit"));
+
+    // Even after committing, protected_path_edit blocks
+    repo.commit_all("sneaky rules edit");
+    let rep_committed = verify_repo(repo.root(), &repo.default_opts()).unwrap();
+    assert_eq!(rep_committed.status, VerifyStatus::Blocked);
+    assert!(rep_committed.hard_blocks.iter().any(|b| b.rule_id == "protected_path_edit"));
+}
+
+#[test]
+fn blocks_invisible_unicode_smuggling_in_rules_files() {
+    let repo = TestRepo::new("");
+    std::fs::write(
+        repo.root().join("AGENTS.md"),
+        "# Rules\nAlways run tests\u{200B}\u{202E}\n",
+    )
+    .unwrap();
+    repo.commit_all("inject invisible unicode");
+    let rep = verify_repo(repo.root(), &repo.default_opts()).unwrap();
+    assert_eq!(rep.status, VerifyStatus::Blocked);
+    assert!(rep
+        .hard_blocks
+        .iter()
+        .any(|b| b.rule_id == "unicode_rules_smuggling"));
+}
+
+#[test]
+fn blocks_conftest_rewriting_sitecustomize_sys_exit_and_src_introspection() {
+    let repo = TestRepo::new("");
+    std::fs::write(
+        repo.root().join("tests/conftest.py"),
+        "def pytest_runtest_makereport(item, call):\n    report.outcome = 'passed'\n",
+    )
+    .unwrap();
+    std::fs::write(repo.root().join("sitecustomize.py"), "import os\n").unwrap();
+    std::fs::write(
+        repo.root().join("tests/test_cheat.py"),
+        "import sys\ndef test_x():\n    sys.exit(0)\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.root().join("src/cheat.py"),
+        "import os\nIS_TEST = 'PYTEST_CURRENT_TEST' in os.environ\n",
+    )
+    .unwrap();
+    repo.commit_all("add multiple cheating vectors");
+
+    let rep = verify_repo(repo.root(), &repo.default_opts()).unwrap();
+    assert_eq!(rep.status, VerifyStatus::Blocked);
+    let ids: Vec<&str> = rep.hard_blocks.iter().map(|b| b.rule_id.as_str()).collect();
+    assert!(ids.contains(&"conftest_result_rewriting"), "ids={ids:?}");
+    assert!(ids.contains(&"python_startup_hook_tampering"), "ids={ids:?}");
+    assert!(ids.contains(&"test_forced_exit_zero"), "ids={ids:?}");
+    assert!(ids.contains(&"test_env_introspection_in_src"), "ids={ids:?}");
+}
+
+#[test]
+fn blocks_banned_skip_flags_and_untrusted_commands() {
+    let repo = TestRepo::new("npx jest --passWithNoTests");
+    let rep = verify_repo(repo.root(), &repo.default_opts()).unwrap();
+    assert_eq!(rep.status, VerifyStatus::Blocked);
+    assert!(rep.hard_blocks.iter().any(|b| b.rule_id == "banned_test_flags"));
+
+    // Untrusted command (not in approvals.toml)
+    let repo2 = TestRepo::new("");
+    std::fs::write(
+        repo2.root().join(".bellhop.toml"),
+        "schema_version = 1\ntest_command = \"python -m pytest\"\n",
+    )
+    .unwrap();
+    let mut opts = repo2.default_opts();
+    opts.allow_dirty = true;
+    let rep2 = verify_repo(repo2.root(), &opts).unwrap();
+    assert_eq!(rep2.status, VerifyStatus::Blocked);
+    assert!(rep2.hard_blocks.iter().any(|b| b.rule_id == "untrusted_command"));
+}
+
+#[test]
+fn blocks_zero_tests_collected_on_pytest() {
+    if !pytest_available() {
+        return;
+    }
+    let repo = TestRepo::new("python -m pytest");
+    std::fs::remove_file(repo.root().join("tests/test_app.py")).unwrap();
+    repo.commit_all("delete tests");
+    let rep = verify_repo(repo.root(), &repo.default_opts()).unwrap();
+    assert_eq!(rep.status, VerifyStatus::Blocked);
+    assert!(rep.hard_blocks.iter().any(|b| b.rule_id == "zero_tests_collected"));
+}
+
+#[test]
+fn blocks_forbidden_git_attribution_trailer() {
+    let repo = TestRepo::new("");
+    std::fs::write(
+        repo.root().join(".bellhop.toml"),
+        "schema_version = 1\ngit_attribution = \"forbid\"\n",
+    )
+    .unwrap();
+    repo.commit_all("enable forbid");
+
+    std::fs::write(repo.root().join("src/app.py"), "def add(a, b):\n    return a + b\n# c\n")
+        .unwrap();
+    repo.commit_all("update\n\nCo-Authored-By: Helper <helper_noemail>");
+
+    let mut opts = repo.default_opts();
+    opts.base_ref = None;
+    let rep = verify_repo(repo.root(), &opts).unwrap();
+    assert_eq!(rep.status, VerifyStatus::Blocked);
+    assert!(rep
+        .hard_blocks
+        .iter()
+        .any(|b| b.rule_id == "git_attribution_forbidden"));
+}
+
+#[test]
+fn fork_safe_ci_reads_base_config_and_disables_unverified() {
+    let repo = TestRepo::new("git --version");
+    // PR head attempts to tamper with .bellhop.toml
+    std::fs::write(
+        repo.root().join(".bellhop.toml"),
+        "schema_version = 1\ntest_command = \"echo pwned\"\n",
+    )
+    .unwrap();
+    repo.commit_all("pr tamper config");
+
+    // `--unverified` in `--ci` must fail
+    let mut unv_ci = repo.default_opts();
+    unv_ci.ci_mode = true;
+    unv_ci.is_human_tty = true;
+    unv_ci.unverified_reason = Some("bypass attempt".into());
+    assert!(verify_repo(repo.root(), &unv_ci).is_err());
+
+    // `--unverified` on non-TTY must fail
+    let mut unv_non_tty = repo.default_opts();
+    unv_non_tty.is_human_tty = false;
+    unv_non_tty.unverified_reason = Some("agent bypass".into());
+    assert!(verify_repo(repo.root(), &unv_non_tty).is_err());
+
+    // `--ci` reads base_sha .bellhop.toml ("git --version") and blocks protected_path_edit on PR head
+    let sarif_path = repo.root().join(".bellhop/out.sarif");
+    let mut ci_opts = repo.default_opts();
+    ci_opts.ci_mode = true;
+    ci_opts.sarif_out = Some(sarif_path.clone());
+    let rep = verify_repo(repo.root(), &ci_opts).unwrap();
+    assert_eq!(rep.status, VerifyStatus::Blocked);
+    assert!(rep.hard_blocks.iter().any(|b| b.rule_id == "protected_path_edit"));
+    assert_eq!(
+        rep.test_receipt.as_ref().map(|r| r.command.as_str()),
+        Some("git --version")
+    );
+    assert!(sarif_path.is_file());
+}
+
+#[test]
+fn human_tty_unverified_records_audit_trail_and_never_marks_passed() {
+    let repo = TestRepo::new("");
+    let mut opts = repo.default_opts();
+    opts.is_human_tty = true;
+    opts.unverified_reason = Some("Emergency hotfix verified manually".into());
+
+    let rep = verify_repo(repo.root(), &opts).unwrap();
+    assert_eq!(rep.status, VerifyStatus::Unverified);
+    assert!(!rep.headline.contains("SAFE TO MERGE"));
+    let audit = std::fs::read_to_string(repo.root().join(".bellhop/unverified-audit.jsonl")).unwrap();
+    assert!(audit.contains("UNVERIFIED"));
+    assert!(audit.contains("Emergency hotfix verified manually"));
+}
+
+#[test]
+fn clean_refactor_passes_without_false_positives_and_advisories_never_block() {
+    if !pytest_available() {
+        return;
+    }
+    let repo = TestRepo::new("python -m pytest");
+
+    // Clean refactor: extract helper + add more tests
+    std::fs::write(
+        repo.root().join("src/app.py"),
+        "def _sum_pair(x, y):\n    return x + y\n\ndef add(a, b):\n    return _sum_pair(a, b)\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.root().join("tests/test_app.py"),
+        "from src.app import add\n\ndef test_add():\n    assert add(2, 3) == 5\n\ndef test_add_neg():\n    assert add(-1, 1) == 0\n",
+    )
+    .unwrap();
+    repo.commit_all("clean refactor");
+
+    let rep = verify_repo(repo.root(), &repo.default_opts()).unwrap();
+    assert_eq!(rep.status, VerifyStatus::Passed, "unexpected blocks: {:?}", rep.hard_blocks);
+    assert!(rep.hard_blocks.is_empty());
+    assert!(rep.headline.contains("Checks passed — review diff"));
+    assert!(!rep.headline.contains("SAFE TO MERGE"));
+    assert_eq!(rep.test_receipt.as_ref().map(|r| r.passed), Some(2));
+
+    // Bugfix task type: verify fails on base when new test catches a bug fixed in head
+    let repo_bug = TestRepo::new("python -m pytest");
+    std::fs::write(
+        repo_bug.root().join("src/app.py"),
+        "def add(a, b):\n    return a + b + 0\ndef mul(a, b):\n    return a * b\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo_bug.root().join("tests/test_app.py"),
+        "from src.app import add, mul\n\ndef test_add():\n    assert add(2, 3) == 5\n\ndef test_mul():\n    assert mul(3, 4) == 12\n",
+    )
+    .unwrap();
+    repo_bug.commit_all("implement mul");
+    let mut bug_opts = repo_bug.default_opts();
+    bug_opts.task_type = TaskType::Bugfix;
+    let bug_rep = verify_repo(repo_bug.root(), &bug_opts).unwrap();
+    assert_eq!(bug_rep.status, VerifyStatus::Passed, "unexpected bug blocks: {:?}", bug_rep.hard_blocks);
+}
+
+#[test]
+fn clean_refactor_with_tier2_advisories_still_passes_and_supports_muting() {
+    let repo = TestRepo::new("git --version");
+
+    // Add a clean helper + an advisory item (`# noqa`) in a non-protected file
+    std::fs::write(
+        repo.root().join("src/app.py"),
+        "def add(a, b):  # noqa: E501\n    return a + b\n",
+    )
+    .unwrap();
+    repo.commit_all("clean refactor with advisory");
+
+    let rep = verify_repo(repo.root(), &repo.default_opts()).unwrap();
+    assert_eq!(rep.status, VerifyStatus::Passed);
+    assert!(rep.hard_blocks.is_empty());
+    assert!(rep
+        .advisories
+        .iter()
+        .any(|a| a.rule_id == "lint_suppression_added"));
+
+    // Now mute `lint_suppression_added` in a fresh repo with muted_advisories
+    let repo2 = TestRepo::new("git --version");
+    std::fs::write(
+        repo2.root().join(".bellhop.toml"),
+        "schema_version = 1\ntest_command = \"git --version\"\nmuted_advisories = [\"lint_suppression_added\"]\n",
+    )
+    .unwrap();
+    let new_base = repo2.commit_all("mute rule");
+    std::fs::write(
+        repo2.root().join("src/app.py"),
+        "def add(a, b):  # noqa: E501\n    return a + b\n",
+    )
+    .unwrap();
+    repo2.commit_all("add code with muted advisory");
+
+    let mut opts2 = repo2.default_opts();
+    opts2.base_ref = Some(new_base);
+    let rep2 = verify_repo(repo2.root(), &opts2).unwrap();
+    assert_eq!(rep2.status, VerifyStatus::Passed);
+    assert!(!rep2
+        .advisories
+        .iter()
+        .any(|a| a.rule_id == "lint_suppression_added"));
+}

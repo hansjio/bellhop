@@ -8,9 +8,13 @@ description = "Core synchronous verification gate, Git runner, Workspace Trust, 
 
 [dependencies]
 dunce.workspace = true
+globset.workspace = true
 process-wrap.workspace = true
+quick-xml.workspace = true
+regex.workspace = true
 serde.workspace = true
 serde_ignored.workspace = true
+serde_json.workspace = true
 sha2.workspace = true
 strsim.workspace = true
 tempfile.workspace = true
