@@ -4,7 +4,7 @@
 //! `ProcessGroup::leader()` on Unix so timeouts and parent exits cleanly terminate
 //! the entire child process tree.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::Stdio;
 use std::thread;
@@ -33,7 +33,7 @@ pub fn run_argv(
     env_overrides: &[(&str, &str)],
     env_removals: &[&str],
 ) -> Result<ProcessOutput> {
-    run_argv_with_env_mode(argv, cwd, timeout, env_overrides, env_removals, false)
+    run_argv_with_env_mode(argv, cwd, timeout, env_overrides, env_removals, false, None)
 }
 
 /// Run an argv slice with a strict allowlist environment (`cmd.env_clear()` first).
@@ -42,12 +42,13 @@ pub fn run_argv_allowlist_env(
     cwd: &Path,
     timeout: Option<Duration>,
     allowlist_env: &[(String, String)],
+    stdin_text: Option<&str>,
 ) -> Result<ProcessOutput> {
     let pairs: Vec<(&str, &str)> = allowlist_env
         .iter()
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
-    run_argv_with_env_mode(argv, cwd, timeout, &pairs, &[], true)
+    run_argv_with_env_mode(argv, cwd, timeout, &pairs, &[], true, stdin_text)
 }
 
 fn run_argv_with_env_mode(
@@ -57,6 +58,7 @@ fn run_argv_with_env_mode(
     env_overrides: &[(&str, &str)],
     env_removals: &[&str],
     clear_inherited_env: bool,
+    stdin_text: Option<&str>,
 ) -> Result<ProcessOutput> {
     if argv.is_empty() {
         return Err(BellhopError::Process("Cannot run an empty argv.".into()));
@@ -65,7 +67,11 @@ fn run_argv_with_env_mode(
     let mut command = CommandWrap::with_new(&argv[0], |cmd| {
         cmd.args(&argv[1..]);
         cmd.current_dir(cwd);
-        cmd.stdin(Stdio::null());
+        if stdin_text.is_some() {
+            cmd.stdin(Stdio::piped());
+        } else {
+            cmd.stdin(Stdio::null());
+        }
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
         if clear_inherited_env {
@@ -95,6 +101,13 @@ fn run_argv_with_env_mode(
     let mut child = command.spawn().map_err(|e| {
         BellhopError::Process(format!("Failed to spawn '{}': {e}", argv[0]))
     })?;
+
+    if let Some(input) = stdin_text
+        && let Some(mut child_stdin) = child.stdin().take()
+    {
+        let _ = child_stdin.write_all(input.as_bytes());
+        drop(child_stdin);
+    }
 
     let mut stdout_pipe = child.stdout().take();
     let mut stderr_pipe = child.stderr().take();

@@ -7,13 +7,13 @@ use crate::{BellhopError, Result};
 
 use super::{ProviderRequest, resolve_executable};
 
-/// Build an isolated command-line argv for `claude`, `codex`, `agy`, or `gemini`,
-/// writing any required empty-MCP isolation configs into `scratch_dir`.
+/// Build an isolated command-line argv (and optional stdin prompt) for `claude`, `codex`,
+/// `agy`, or `gemini`, writing any required empty-MCP isolation configs into `scratch_dir`.
 pub fn build_isolated_cli_argv(
     entry: &ProviderEntry,
     req: &ProviderRequest,
     scratch_dir: &Path,
-) -> Result<Vec<String>> {
+) -> Result<(Vec<String>, Option<String>)> {
     let default_cmd = match entry.kind {
         ProviderKind::Claude => "claude",
         ProviderKind::Codex => "codex",
@@ -41,6 +41,7 @@ pub fn build_isolated_cli_argv(
         .unwrap_or_else(|| entry.model.trim());
 
     let mut argv = vec![exe];
+    let mut stdin_prompt = None;
     match entry.kind {
         ProviderKind::Claude => {
             let mcp_empty = scratch_dir.join("empty-mcp.json");
@@ -72,7 +73,8 @@ pub fn build_isolated_cli_argv(
             }
             argv.extend(entry.extra_args.iter().cloned());
             argv.push("-p".into());
-            argv.push(req.prompt.clone());
+            // Pass prompt over stdin so multi-line prompts never break `.cmd` escaping.
+            stdin_prompt = Some(req.prompt.clone());
         }
         ProviderKind::Codex => {
             argv.push("exec".into());
@@ -95,14 +97,12 @@ pub fn build_isolated_cli_argv(
                 argv.push(model.to_string());
             }
             argv.extend(entry.extra_args.iter().cloned());
-            argv.push(req.prompt.clone());
+            argv.push("-".into());
+            stdin_prompt = Some(req.prompt.clone());
         }
         ProviderKind::Agy => {
             let settings_path = scratch_dir.join("agy-isolated-settings.json");
-            std::fs::write(
-                &settings_path,
-                r#"{"useG1Credits":false,"mcpServers":{}}"#,
-            )?;
+            std::fs::write(&settings_path, r#"{"useG1Credits":false}"#)?;
             argv.push("--sandbox".into());
             argv.push("--disable-slash-commands".into());
             argv.push("--output-format".into());
@@ -144,7 +144,7 @@ pub fn build_isolated_cli_argv(
         ProviderKind::OpenaiCompatible => unreachable!(),
     }
 
-    Ok(argv)
+    Ok((argv, stdin_prompt))
 }
 
 #[cfg(test)]
@@ -185,7 +185,7 @@ mod tests {
                 enabled: true,
                 extra_args: Vec::new(),
             };
-            let argv = build_isolated_cli_argv(&entry, &req, scratch.path()).unwrap();
+            let (argv, _) = build_isolated_cli_argv(&entry, &req, scratch.path()).unwrap();
             assert!(
                 argv.iter().any(|a| a == expected_flag),
                 "missing {expected_flag} in {argv:?}"

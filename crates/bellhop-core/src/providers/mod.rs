@@ -73,12 +73,13 @@ pub fn run_provider(
     }
 
     let scratch = TempDir::new()?;
-    let argv = cli_adapters::build_isolated_cli_argv(entry, req, scratch.path())?;
+    let (argv, stdin_prompt) = cli_adapters::build_isolated_cli_argv(entry, req, scratch.path())?;
     let out = run_argv_allowlist_env(
         &argv,
         workdir,
         Some(Duration::from_secs(req.timeout_secs)),
         &allowlist_env,
+        stdin_prompt.as_deref(),
     )?;
 
     let signal = classify_worker_outcome(entry.kind, out.exit_code, &out.stdout, &out.stderr);
@@ -117,13 +118,19 @@ pub fn resolve_executable(cmd_name: &str) -> Option<PathBuf> {
     }
 
     let path_env = std::env::var_os("PATH")?;
-    let mut candidates = vec![trimmed.to_string()];
     #[cfg(windows)]
-    if Path::new(trimmed).extension().is_none() {
-        candidates.push(format!("{trimmed}.exe"));
-        candidates.push(format!("{trimmed}.cmd"));
-        candidates.push(format!("{trimmed}.bat"));
-    }
+    let candidates: Vec<String> = if Path::new(trimmed).extension().is_none() {
+        vec![
+            format!("{trimmed}.exe"),
+            format!("{trimmed}.cmd"),
+            format!("{trimmed}.bat"),
+            trimmed.to_string(),
+        ]
+    } else {
+        vec![trimmed.to_string()]
+    };
+    #[cfg(not(windows))]
+    let candidates = vec![trimmed.to_string()];
 
     for dir in std::env::split_paths(&path_env) {
         for cand in &candidates {
