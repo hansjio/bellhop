@@ -1,51 +1,108 @@
-# bellhop
+# bellhop-ai
 
-An open-source (MIT) **AI coding sidecar & verification gate** (`MCP + CLI`) that works alongside whatever AI app you already use (`Claude`, `Codex`, `Antigravity`, `Cursor`, `Gemini CLI`, or local LLMs).
+An open-source (MIT) **local AI coding sidecar, Two-Tier Truth Gate, and `<2 KB` session handoff tool** built in pure Rust (`bellhop-core` + `bellhop-cli`, binary `bellhop-ai`) to work alongside whichever AI coding harness you already use (`Claude`, `Codex`, `Antigravity`, `Cursor`, `Gemini CLI`, or local LLMs).
 
-> **Project status:** Transitioning from v0 Windows PowerShell scripts (`queue/`, `install.ps1`) to Phase 1 (cross-platform Python 3.10+ CLI + `FastMCP` sidecar). See [`docs/BLUEPRINT.md`](docs/BLUEPRINT.md) for the full rebuild plan.
-
-## Why bellhop
-
-- **Stretch every usage bucket you already pay for:** Keep your strongest model focused on architecture, decisions, and review while delegating implementation, exploration, retries, and cross-checks to separate subscriptions (`Codex`, `Gemini`/`Antigravity`, `Claude`), cheap APIs, or a local LLM (`Ollama`, `LM Studio`, `oMLX`) — or lower tiers within a single subscription.
-- **Never trust "All tests pass!" blindly:** Workers run inside isolated Git worktrees, and a **zero-token deterministic gate** verifies actual commits, diff scope, executed tests, new-test failure on the base commit, protected paths, and sourced research claims before changes land.
-- **No harness lock-in:** bellhop augments your existing app instead of replacing it, while respecting each repo's own `AGENTS.md`, `SKILL.md`, and project settings.
+> **Project status (`v0.1` + `v0.2` on `feat/phase1-core`):** Core Truth Gate & handoff (`v0.1`) and cross-bucket delegation, billing/MCP firewall, short-path worktrees, blind cross-family review, and atomic `land` (`v0.2`) are implemented and tested in pure Rust. See [`docs/DECISIONS.md`](docs/DECISIONS.md), [`docs/RESEARCH_SYNTHESIS.md`](docs/RESEARCH_SYNTHESIS.md), [`docs/BLUEPRINT.md`](docs/BLUEPRINT.md), and [`docs/OPEN_QUESTIONS.md`](docs/OPEN_QUESTIONS.md).
 
 ---
 
-## v0 PowerShell Kit (Legacy Reference in `queue/`)
+## How `bellhop-ai` Works (`v0.1`)
 
-The current v0 scripts in `queue/` are Windows PowerShell scripts proven on an earlier pilot project. They remain runnable while Phase 1 replaces them with cross-platform Python (`src/bellhop/`):
+```mermaid
+flowchart LR
+    U["Human + AI Harness"] --> P["bellhop-ai preflight<br/>(0-token gap check & starter prompts)"]
+    P --> E["AI Edits Code"]
+    E --> T["Workspace Trust<br/>(~/.config/bellhop-ai/approvals.toml)"]
+    T --> V["bellhop-ai verify<br/>(Two-Tier Truth Gate + Polyglot Test Runner)"]
+    V -- "Tier-1 Hard Block (exit 2)" --> E
+    V -- "Checks passed — review diff" --> R["Human Diff Review<br/>(Focus cues + Not-checked list)"]
+    R --> H["bellhop-ai handoff & digest<br/>(&lt;2 KB .bellhop/HANDOFF.md + WORK_LOG.md)"]
+```
 
-### Prerequisites (v0)
-- **Git** (2.20+ with worktree support)
-- **PowerShell** (Windows PowerShell 5.1 or PowerShell 7+)
-- **Lead model interface** and **Worker CLI**
+### Why `bellhop-ai`
+- **Never trust *"All tests pass!"* blindly:** `bellhop-ai verify` runs the project's test command directly on the host (`pytest`, `vitest`, `jest`, `go test`, `cargo nextest`, `cargo test`) with out-of-repo proof capture and separates **Tier-1 Hard Blocks** (exit code `2`) from non-blocking **Tier-2 Advisories**.
+- **Stop becoming a "meat proxy":** Instead of printing `"SAFE TO MERGE"`, passing checks emit *"Checks passed — review diff (business logic & security unverified)"*, highlight concrete `Human Review Focus` cues, and list what was **Not checked**.
+- **Survive session resets under `<2 KB`:** `bellhop-ai handoff` writes `.bellhop/HANDOFF.md` (`<= 2048` bytes) from real Git state, keeping `HEAD` SHA, test status, pinned `Do-Not` constraints, and next atomic step intact, while `digest` and `check-claims` keep `WORK_LOG.md` anchored to real files and commits.
+- **Guard against untrusted repos & invisible prompt injection:** Repo-defined test commands stay blocked until explicitly approved in `~/.config/bellhop-ai/approvals.toml` (`SHA-256`), and `doctor` / `verify` scan `AGENTS.md`, `CLAUDE.md`, `SKILL.md`, and `.cursor/rules/*` for zero-width, bidi, and Unicode Tag characters.
 
-### Quick Install (v0)
-1. Clone `bellhop/` into your environment.
-2. Run the installer pointing to a target repository:
-   `powershell -ExecutionPolicy Bypass -File bellhop\install.ps1 -Project <repo-path>`
-3. Configure `.agents\queue\kit.settings.json` with your worker command and project test commands.
+---
 
-### Folder Overview (Current)
+## Quick Start (`v0.1` from Source)
+
+### Prerequisites
+- **Git** (`2.20+`)
+- **Rust toolchain** (`1.89+`, `cargo` / `rustc`)
+
+### Build & Self-Test
+```powershell
+cargo build --bin bellhop-ai
+.\target\debug\bellhop-ai.exe selftest
+```
+
+### Core `v0.1` Commands
+
+```powershell
+# 1. Initialize minimal .bellhop.toml (schema_version = 1) respecting AGENTS.md/SKILL.md
+bellhop-ai init
+
+# 2. Approve the repo test command in Workspace Trust (~/.config/bellhop-ai/approvals.toml)
+bellhop-ai trust approve "cargo test"
+
+# 3. Pre-flight check or repo-grounded starter prompts for novices
+bellhop-ai preflight --suggest
+bellhop-ai preflight --prompt "fix login timeout" --write-spec
+
+# 4. Run the Two-Tier Truth Gate (or fork-safe CI mode with SARIF output)
+bellhop-ai verify
+bellhop-ai verify --ci --base origin/main --sarif .bellhop/verify.sarif
+
+# 5. Generate <2 KB session handoff, update WORK_LOG.md, and verify doc claims
+bellhop-ai handoff --verify --next "Review diff and commit"
+bellhop-ai digest --title "Fix timeout" --summary "Handled socket deadline cleanly."
+bellhop-ai check-claims WORK_LOG.md
+
+# 6. Audit env/API-key leaks, .env tracking, and invisible Unicode in rules files
+bellhop-ai doctor --selftest
+
+# 7. (v0.2) Detect installed CLIs/local LLMs, delegate in short-path worktrees, blind-review, & land
+bellhop-ai setup
+bellhop-ai providers
+bellhop-ai roles
+bellhop-ai delegate t01 --prompt "Implement X" --role builder --scope worktree-write
+bellhop-ai review --base main --builder-provider agy
+bellhop-ai land t01 --target main --delete-branch
+```
+
+---
+
+## Two-Tier Truth Gate Overview
+
+| Tier | Behavior | Examples |
+|---|---|---|
+| **Tier-1 Hard Blocks** | Exits `2`; blocks landing | Missing/mismatched commit SHA, diff-claim mismatch, dirty worktree outside scratch, protected-path edits (`AGENTS.md`, `.bellhop.toml`, `.env*`), invisible Unicode/bidi/tag chars in rules, `conftest.py` outcome rewriting, `sitecustomize.py`/`.pth`, `sys.exit(0)` in tests, `PYTEST_CURRENT_TEST` in `src/`, banned flags (`--passWithNoTests`, `-k`, `|| true`), zero tests collected (`pytest` exit 5), untrusted commands, `git_attribution = "forbid"` violations |
+| **Tier-2 Advisories** | Non-blocking alone; surfaced for human review (mutable via `muted_advisories`) | Added `skip`/`xfail`/`.only`/`#[ignore]`, `assert True`, broad `except: pass`, `# noqa`/`@ts-ignore`/`#[allow(...)]`, assertion-count drops, unrequested `*SUMMARY*.md`/`*REPORT*.md`, HTML comments in rules files |
+
+- **Human-Only Escape Hatch:** `--unverified --reason "..."` works **only** on an interactive TTY (strictly disabled in `--ci` and non-TTY agent shells) and writes a permanent `UNVERIFIED` entry to `.bellhop/unverified-audit.jsonl`.
+
+---
+
+## Explicit Limitations
+
+- **Not an OS kernel sandbox:** Git/worktree checks do not isolate `$HOME` or network access; run untrusted stranger repositories inside a container or VM.
+- **Not a semantic correctness oracle:** Passing tests never verify business logic or security design—human diff review remains essential.
+- **Current scope:** Native harness hooks, optional 3-tool MCP, and `Harbor` benchmarks (`v0.3`), plus the native Desktop App (`v2.0`), are staged next and not yet built.
+
+---
+
+## Repository Layout
 
 | Folder | Contents |
 |---|---|
-| `docs/` | Architecture blueprint & Phase 1 build plan (`BLUEPRINT.md`) |
-| `discovery/` | Scope discovery guide (`DISCOVERY.md`), question bank (`QUESTIONS.md`), and scope template (`SCOPE.md`) |
-| `queue/` | v0 PowerShell orchestration scripts (`roles`, `start_task`, `watch_tasks`, `review_task`, `check_round`, `remove_task`, `close_window`) |
-| `templates/` | Starter coordination templates (`AGENTS.md`, `COORDINATION.md`, `AGENT_STATUS.md`, `CLAUDE.md`, `WORK_LOG.md`) |
-| `tests/` | Automated suite verifying the v0 scripts, installer, and hygiene rules (`pytest`) |
-
-### Engineering Lessons Carried Into Phase 1
-
-Lessons distilled from v0 pilot rounds and architecture review:
-1. **Separate versioned package:** Downstream projects pin releases and store repo-specific test commands, sensitive paths, and rules in project config rather than modifying core verifier files.
-2. **Usage-aware roles:** Rank lead roles and worker fallback lists by capability and remaining limit; mark unmeasurable quotas as `"unknown"` rather than guessing.
-3. **Mechanical checks first (0 tokens):** Verify new tests fail on the base commit, compare reported commits/files/test counts directly against git and test runner output, and ignore whitespace noise in sensitive diffs.
-4. **Reuse before building:** Every build task checks existing repo helpers, official docs, and established permissive open-source packages before inventing custom code.
-5. **Cross-family review & plain-language docs:** Have a different model family double-check sensitive diffs, keep long documentation concise until release sweeps, and measure rounds empirically via paired benchmarks (`Harbor` / `SWE-bench`).
-6. **Respect provider terms:** Multi-provider routing is for coordinating tools and endpoints you legitimately hold; never hardcode credentials or private data into Git.
+| `crates/bellhop-core/` | Pure-Rust core library (`git`, `config`, `global_config`, `trust`, `firewall`, `worktree`, `providers`, `review`, `process`, `unicode`, `test_normalizer`, `verify`, `preflight`, `handoff`, `doctor`) |
+| `crates/bellhop-cli/` | Thin `bellhop-ai` CLI binary and end-to-end integration tests |
+| `docs/` | Locked decisions ([`DECISIONS.md`](docs/DECISIONS.md)), research synthesis ([`RESEARCH_SYNTHESIS.md`](docs/RESEARCH_SYNTHESIS.md)), and staged blueprint ([`BLUEPRINT.md`](docs/BLUEPRINT.md)) |
+| `queue/`, `discovery/`, `templates/` | Legacy v0 Windows PowerShell scripts and starter templates (reference during migration) |
+| `tests/` | Legacy PowerShell kit and repo hygiene suite (`tests/test_kit.py`) |
 
 ## License
 

@@ -1,0 +1,541 @@
+//! Two-Tier Deterministic Truth Gate (`bellhop-ai verify`).
+//!
+//! Tier-1 Hard Blocks target `<= 0.1%` false-positive rate (exit code 2).
+//! Tier-2 Advisories inform human diff review without blocking alone.
+
+mod checks;
+mod output;
+
+use std::collections::BTreeSet;
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde::Serialize;
+
+use crate::config::{GitAttribution, ProjectConfig};
+use crate::git::GitRunner;
+use crate::test_normalizer::{TestReceipt, execute_and_normalize};
+use crate::trust::ApprovalStore;
+use crate::unicode::scan_repo_rules;
+use crate::{BellhopError, Result};
+
+pub use output::build_sarif_json;
+
+/// Task classification (base-commit fail-to-pass runs only when `Bugfix`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskType {
+    #[default]
+    General,
+    Bugfix,
+}
+
+/// Overall gate verdict. Never emits `"SAFE TO MERGE"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum VerifyStatus {
+    Passed,
+    Blocked,
+    Unverified,
+}
+
+/// Deterministic Tier-1 Hard Block or Tier-2 Advisory finding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GateFinding {
+    pub rule_id: String,
+    pub message: String,
+    pub file: Option<String>,
+    pub line: Option<usize>,
+}
+
+/// Options controlling [`verify_repo`].
+#[derive(Debug, Clone)]
+pub struct VerifyOptions {
+    pub base_ref: Option<String>,
+    pub expected_commit: Option<String>,
+    pub allow_non_head_commit: bool,
+    pub allow_dirty: bool,
+    pub ci_mode: bool,
+    pub strict_flaky: bool,
+    pub task_type: TaskType,
+    pub unverified_reason: Option<String>,
+    pub is_human_tty: bool,
+    pub prompt_trust_if_interactive: bool,
+    pub timeout_secs: u64,
+    pub approvals_path: Option<PathBuf>,
+    pub sarif_out: Option<PathBuf>,
+    pub claimed_files: Vec<String>,
+}
+
+impl Default for VerifyOptions {
+    fn default() -> Self {
+        Self {
+            base_ref: None,
+            expected_commit: None,
+            allow_non_head_commit: false,
+            allow_dirty: false,
+            ci_mode: false,
+            strict_flaky: false,
+            task_type: TaskType::General,
+            unverified_reason: None,
+            is_human_tty: false,
+            prompt_trust_if_interactive: false,
+            timeout_secs: 300,
+            approvals_path: None,
+            sarif_out: None,
+            claimed_files: Vec::new(),
+        }
+    }
+}
+
+/// Structured Truth Gate report emitted by [`verify_repo`].
+#[derive(Debug, Clone, Serialize)]
+pub struct VerifyReport {
+    pub status: VerifyStatus,
+    pub headline: String,
+    pub repo_root: PathBuf,
+    pub branch: Option<String>,
+    pub head_sha: String,
+    pub base_sha: Option<String>,
+    pub changed_files: Vec<String>,
+    pub dirty_files: Vec<String>,
+    pub hard_blocks: Vec<GateFinding>,
+    pub advisories: Vec<GateFinding>,
+    pub test_receipt: Option<TestReceipt>,
+    pub human_review_focus: Vec<String>,
+    pub not_checked: Vec<String>,
+    pub unverified_reason: Option<String>,
+}
+
+impl VerifyReport {
+    /// CLI exit code: 0 on `Passed` or TTY `Unverified`, 2 on `Blocked`.
+    pub fn exit_code(&self) -> u8 {
+        match self.status {
+            VerifyStatus::Passed | VerifyStatus::Unverified => 0,
+            VerifyStatus::Blocked => 2,
+        }
+    }
+}
+
+/// Run the Two-Tier Truth Gate against `repo_path`.
+pub fn verify_repo(repo_path: &Path, opts: &VerifyOptions) -> Result<VerifyReport> {
+    validate_options(opts)?;
+
+    let git = GitRunner::discover(repo_path)?;
+    let repo_root = git.repo_root().to_path_buf();
+    let head_sha = git.head_sha()?;
+    let branch = git.current_branch()?;
+
+    let base_ref = resolve_base_ref(&git, &repo_root, opts)?;
+    let base_sha = match &base_ref {
+        Some(r) => Some(git.resolve_ref(r)?),
+        None => None,
+    };
+
+    // Fork-safe CI: read `.bellhop.toml` exclusively from base_ref in `--ci` mode!
+    let loaded_cfg = load_config_for_gate(&git, &repo_root, base_ref.as_deref(), opts.ci_mode)?;
+    let cfg = loaded_cfg.config;
+
+    let mut hard_blocks = Vec::new();
+    let mut advisories = Vec::new();
+
+    for warn in loaded_cfg.warnings {
+        push_advisory(
+            &mut advisories,
+            &cfg,
+            "config_unknown_key",
+            warn,
+            Some(".bellhop.toml".into()),
+            None,
+        );
+    }
+
+    checks::check_expected_commit(&git, &head_sha, opts, &mut hard_blocks)?;
+
+    let dirty_files: Vec<String> = git
+        .status_porcelain_v2_z()?
+        .into_iter()
+        .filter(|e| !checks::is_scratch_path(&e.path))
+        .map(|e| e.path)
+        .collect();
+
+    if !opts.allow_dirty && !dirty_files.is_empty() {
+        hard_blocks.push(GateFinding {
+            rule_id: "dirty_worktree".into(),
+            message: format!(
+                "Uncommitted changes outside scratch (.bellhop/.tmp): {} (commit changes or pass --allow-dirty during local iteration).",
+                dirty_files.join(", ")
+            ),
+            file: dirty_files.first().cloned(),
+            line: None,
+        });
+    }
+
+    let mut changed_set = BTreeSet::new();
+    if let Some(base) = &base_sha {
+        for f in git.diff_names_z(base, &head_sha)? {
+            changed_set.insert(f);
+        }
+    }
+    for f in &dirty_files {
+        changed_set.insert(f.clone());
+    }
+    let changed_files: Vec<String> = changed_set.into_iter().collect();
+
+    if !opts.claimed_files.is_empty() {
+        checks::check_claimed_files(&opts.claimed_files, &changed_files, &mut hard_blocks);
+    }
+
+    checks::check_protected_paths(&cfg.protected_paths, &changed_files, &mut hard_blocks)?;
+    checks::check_report_sprawl(&changed_files, &cfg, &mut advisories);
+    if base_sha.is_some() && changed_files.len() > 10 {
+        push_advisory(
+            &mut advisories,
+            &cfg,
+            "scope_expansion_warning",
+            format!(
+                "Large change scope ({} files modified) — verify no unintended scope creep occurred.",
+                changed_files.len()
+            ),
+            None,
+            None,
+        );
+    }
+
+    if cfg.git_attribution == GitAttribution::Forbid {
+        checks::check_forbidden_git_attribution(
+            &git,
+            base_sha.as_deref(),
+            &head_sha,
+            &mut hard_blocks,
+        )?;
+    }
+
+    for uf in scan_repo_rules(&repo_root)? {
+        if uf.category.is_hard_block() {
+            hard_blocks.push(GateFinding {
+                rule_id: "unicode_rules_smuggling".into(),
+                message: format!(
+                    "{} ({}) in {}:{}:{}",
+                    uf.description, uf.codepoint, uf.file, uf.line, uf.column
+                ),
+                file: Some(uf.file),
+                line: Some(uf.line),
+            });
+        } else {
+            push_advisory(
+                &mut advisories,
+                &cfg,
+                "hidden_html_comment",
+                format!("{} in {}:{}", uf.description, uf.file, uf.line),
+                Some(uf.file),
+                Some(uf.line),
+            );
+        }
+    }
+
+    checks::scan_runner_tampering(&repo_root, &changed_files, &mut hard_blocks)?;
+    if let Some(base) = &base_sha {
+        checks::scan_diff_heuristics(
+            &git,
+            &repo_root,
+            base,
+            &head_sha,
+            &changed_files,
+            &cfg,
+            &mut advisories,
+        )?;
+    }
+
+    if let Some(reason) = &opts.unverified_reason {
+        let report = VerifyReport {
+            status: VerifyStatus::Unverified,
+            headline: format!("UNVERIFIED override recorded (human TTY): {reason}"),
+            repo_root: repo_root.clone(),
+            branch,
+            head_sha,
+            base_sha,
+            changed_files,
+            dirty_files,
+            hard_blocks,
+            advisories,
+            test_receipt: None,
+            human_review_focus: vec![
+                "UNVERIFIED: Checks were bypassed by human TTY override — inspect full diff before keeping."
+                    .into(),
+            ],
+            not_checked: vec![
+                "Test suite execution".into(),
+                "Business logic & security intent".into(),
+            ],
+            unverified_reason: Some(reason.clone()),
+        };
+        output::record_unverified_audit(&repo_root, &report)?;
+        return Ok(report);
+    }
+
+    let test_receipt = execute_trusted_tests(
+        &git,
+        &repo_root,
+        &cfg,
+        base_sha.as_deref(),
+        &changed_files,
+        opts,
+        &mut hard_blocks,
+        &mut advisories,
+    )?;
+
+    let status = if hard_blocks.is_empty() {
+        VerifyStatus::Passed
+    } else {
+        VerifyStatus::Blocked
+    };
+
+    let headline = match status {
+        VerifyStatus::Passed => {
+            "Checks passed — review diff (business logic & security unverified)".to_string()
+        }
+        VerifyStatus::Blocked => format!(
+            "BLOCKED by {} Tier-1 check(s) — fix before landing",
+            hard_blocks.len()
+        ),
+        VerifyStatus::Unverified => "UNVERIFIED".to_string(),
+    };
+
+    let human_review_focus = output::build_human_review_focus(&changed_files, &advisories);
+    let not_checked = vec![
+        "Business logic correctness against your product intent".to_string(),
+        "Authorization, privacy, and security design".to_string(),
+        "Edge cases outside executed tests".to_string(),
+    ];
+
+    let report = VerifyReport {
+        status,
+        headline,
+        repo_root,
+        branch,
+        head_sha,
+        base_sha,
+        changed_files,
+        dirty_files,
+        hard_blocks,
+        advisories,
+        test_receipt,
+        human_review_focus,
+        not_checked,
+        unverified_reason: None,
+    };
+
+    if opts.ci_mode {
+        output::emit_ci_outputs(&report, opts.sarif_out.as_deref())?;
+    }
+
+    Ok(report)
+}
+
+fn validate_options(opts: &VerifyOptions) -> Result<()> {
+    if let Some(reason) = &opts.unverified_reason {
+        if opts.ci_mode {
+            return Err(BellhopError::Config(
+                "`--unverified` is strictly disabled in `--ci` mode.".into(),
+            ));
+        }
+        if !opts.is_human_tty {
+            return Err(BellhopError::Config(
+                "`--unverified` requires an interactive human TTY (stdin & stdout).".into(),
+            ));
+        }
+        if reason.trim().chars().count() < 8 {
+            return Err(BellhopError::Config(
+                "`--unverified --reason` requires at least 8 characters explaining why.".into(),
+            ));
+        }
+    }
+
+    if opts.ci_mode && opts.allow_dirty {
+        return Err(BellhopError::Config(
+            "`--allow-dirty` is disabled in `--ci` mode.".into(),
+        ));
+    }
+
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_trusted_tests(
+    git: &GitRunner,
+    repo_root: &Path,
+    cfg: &ProjectConfig,
+    base_sha: Option<&str>,
+    changed_files: &[String],
+    opts: &VerifyOptions,
+    hard_blocks: &mut Vec<GateFinding>,
+    advisories: &mut Vec<GateFinding>,
+) -> Result<Option<TestReceipt>> {
+    let test_cmd = cfg.test_command.trim();
+    if test_cmd.is_empty() {
+        push_advisory(
+            advisories,
+            cfg,
+            "no_test_command",
+            "No test_command configured in .bellhop.toml — only git/security checks ran.".into(),
+            Some(".bellhop.toml".into()),
+            None,
+        );
+        return Ok(None);
+    }
+
+    if !opts.ci_mode {
+        let store = match &opts.approvals_path {
+            Some(p) => ApprovalStore::at_path(p),
+            None => ApprovalStore::default_store()?,
+        };
+        if let Err(e) = store.require_approved(repo_root, test_cmd) {
+            if opts.prompt_trust_if_interactive
+                && opts.is_human_tty
+                && prompt_for_command_approval(repo_root, test_cmd)
+            {
+                store.approve(repo_root, test_cmd)?;
+            } else {
+                hard_blocks.push(GateFinding {
+                    rule_id: "untrusted_command".into(),
+                    message: e.to_string(),
+                    file: Some(".bellhop.toml".into()),
+                    line: None,
+                });
+                return Ok(None);
+            }
+        }
+    }
+
+    let receipt = execute_and_normalize(
+        repo_root,
+        test_cmd,
+        Some(Duration::from_secs(opts.timeout_secs)),
+    )?;
+    checks::validate_test_receipt(&receipt, hard_blocks);
+
+    if opts.strict_flaky && receipt.is_valid_pass() {
+        let second = execute_and_normalize(
+            repo_root,
+            test_cmd,
+            Some(Duration::from_secs(opts.timeout_secs)),
+        )?;
+        if !second.is_valid_pass() || (receipt.structured_proof && second.total != receipt.total) {
+            hard_blocks.push(GateFinding {
+                rule_id: "flaky_test_detected".into(),
+                message: format!(
+                    "Strict flaky check failed on second run (first total={}, passed={}; second exit={}, total={}, failed={}).",
+                    receipt.total, receipt.passed, second.exit_code, second.total, second.failed
+                ),
+                file: None,
+                line: None,
+            });
+        }
+    }
+
+    if opts.task_type == TaskType::Bugfix
+        && receipt.is_valid_pass()
+        && let Some(base) = base_sha
+    {
+        let base_cmd = if cfg.base_test_command.trim().is_empty() {
+            test_cmd
+        } else {
+            cfg.base_test_command.trim()
+        };
+        checks::verify_bugfix_fails_on_base(
+            git,
+            repo_root,
+            base,
+            changed_files,
+            base_cmd,
+            opts.timeout_secs,
+            hard_blocks,
+        )?;
+    }
+
+    Ok(Some(receipt))
+}
+
+fn resolve_base_ref(git: &GitRunner, repo_root: &Path, opts: &VerifyOptions) -> Result<Option<String>> {
+    if let Some(b) = &opts.base_ref
+        && !b.trim().is_empty()
+    {
+        return Ok(Some(b.trim().to_string()));
+    }
+    if opts.ci_mode
+        && let Ok(gh_base) = std::env::var("GITHUB_BASE_REF")
+        && !gh_base.trim().is_empty()
+    {
+        let origin_ref = format!("origin/{}", gh_base.trim());
+        if git.resolve_ref(&origin_ref).is_ok() {
+            return Ok(Some(origin_ref));
+        }
+        if git.resolve_ref(gh_base.trim()).is_ok() {
+            return Ok(Some(gh_base.trim().to_string()));
+        }
+    }
+    let active_spec = repo_root.join(".bellhop").join("active-spec.json");
+    if active_spec.is_file()
+        && let Ok(text) = std::fs::read_to_string(&active_spec)
+        && let Ok(val) = serde_json::from_str::<serde_json::Value>(&text)
+        && let Some(base_sha) = val.get("base_sha").and_then(|v| v.as_str())
+        && !base_sha.trim().is_empty()
+    {
+        return Ok(Some(base_sha.trim().to_string()));
+    }
+    Ok(None)
+}
+
+fn load_config_for_gate(
+    git: &GitRunner,
+    repo_root: &Path,
+    base_ref: Option<&str>,
+    ci_mode: bool,
+) -> Result<crate::config::LoadedProjectConfig> {
+    if ci_mode && let Some(base) = base_ref {
+        match git.show_file_at_ref(base, ".bellhop.toml")? {
+            Some(text) => return ProjectConfig::parse_str(&text),
+            None => {
+                return Ok(crate::config::LoadedProjectConfig {
+                    config: ProjectConfig::default(),
+                    warnings: Vec::new(),
+                });
+            }
+        }
+    }
+    ProjectConfig::load_from_repo(repo_root)
+}
+
+pub(super) fn push_advisory(
+    advisories: &mut Vec<GateFinding>,
+    cfg: &ProjectConfig,
+    rule_id: &str,
+    message: String,
+    file: Option<String>,
+    line: Option<usize>,
+) {
+    if cfg.muted_advisories.iter().any(|m| m == rule_id) {
+        return;
+    }
+    advisories.push(GateFinding {
+        rule_id: rule_id.to_string(),
+        message,
+        file,
+        line,
+    });
+}
+
+fn prompt_for_command_approval(repo_root: &Path, test_cmd: &str) -> bool {
+    eprint!(
+        "Workspace Trust: approve `{test_cmd}` for '{}'? [y/N]: ",
+        repo_root.display()
+    );
+    let _ = std::io::stderr().flush();
+    let mut line = String::new();
+    if std::io::stdin().lock().read_line(&mut line).is_err() {
+        return false;
+    }
+    matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}

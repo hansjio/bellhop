@@ -1,0 +1,20 @@
+[package]
+name = "bellhop-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "CLI sidecar binary (bellhop-ai) for Truth Gate verification, preflight checks, and session handoffs."
+
+[[bin]]
+name = "bellhop-ai"
+path = "src/main.rs"
+
+[dependencies]
+anstream.workspace = true
+bellhop-core = { path = "../bellhop-core" }
+clap.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
