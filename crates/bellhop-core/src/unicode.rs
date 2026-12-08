@@ -68,14 +68,35 @@ pub fn collect_rules_files(repo_root: &Path) -> Vec<String> {
 }
 
 fn walk_dir_files(repo_root: &Path, dir: &Path, out: &mut Vec<String>) {
+    const SKIP_DIRS: &[&str] = &[
+        "worktrees",
+        ".git",
+        ".venv",
+        "venv",
+        "node_modules",
+        "target",
+        "__pycache__",
+        ".pytest_cache",
+    ];
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        // Skip symlinks/junctions to prevent directory loops inside agent workspaces.
+        if file_type.is_symlink() {
+            continue;
+        }
         let path = entry.path();
-        if path.is_dir() {
+        if file_type.is_dir() {
+            let name = entry.file_name();
+            if SKIP_DIRS.iter().any(|s| name.eq_ignore_ascii_case(s)) {
+                continue;
+            }
             walk_dir_files(repo_root, &path, out);
-        } else if path.is_file()
+        } else if file_type.is_file()
             && let Ok(rel) = path.strip_prefix(repo_root)
         {
             out.push(rel.to_string_lossy().replace('\\', "/"));
@@ -209,5 +230,26 @@ mod tests {
         let findings = scan_repo_rules(dir.path()).unwrap();
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].file, ".agents/skills/demo/SKILL.md");
+    }
+
+    #[test]
+    fn skips_claude_worktrees_and_cache_directories() {
+        let dir = TempDir::new().unwrap();
+        std::fs::create_dir_all(dir.path().join(".claude/rules")).unwrap();
+        std::fs::write(
+            dir.path().join(".claude/rules/safe.md"),
+            "hidden\u{200B}zwsp\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.path().join(".claude/worktrees/w01/.venv/lib")).unwrap();
+        std::fs::write(
+            dir.path().join(".claude/worktrees/w01/.venv/lib/ignored.md"),
+            "hidden\u{200B}zwsp\n",
+        )
+        .unwrap();
+
+        let findings = scan_repo_rules(dir.path()).unwrap();
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].file, ".claude/rules/safe.md");
     }
 }
