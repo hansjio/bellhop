@@ -1,51 +1,38 @@
-# bellhop
+# bellhop-ai
 
-An open-source (MIT) **AI coding sidecar & verification gate** (`MCP + CLI`) that works alongside whatever AI app you already use (`Claude`, `Codex`, `Antigravity`, `Cursor`, `Gemini CLI`, or local LLMs).
+An open-source (MIT) **local AI coding sidecar, Truth Gate, and `<2 KB` session handoff tool** built in pure Rust (`bellhop-core` + `bellhop-cli`, binary `bellhop-ai`) to work alongside whichever AI coding app you already use (`Claude`, `Codex`, `Antigravity`, `Cursor`, `Gemini CLI`, or local LLMs).
 
-> **Project status:** Transitioning from v0 Windows PowerShell scripts (`queue/`, `install.ps1`) to Phase 1 (cross-platform Python 3.10+ CLI + `FastMCP` sidecar). See [`docs/BLUEPRINT.md`](docs/BLUEPRINT.md) for the full rebuild plan.
+> **Project status:** Active `v0.1` Rust workspace kickoff on `feat/phase1-core` (`bellhop-ai`). See [`docs/DECISIONS.md`](docs/DECISIONS.md), [`docs/RESEARCH_SYNTHESIS.md`](docs/RESEARCH_SYNTHESIS.md), and [`docs/BLUEPRINT.md`](docs/BLUEPRINT.md) for the locked architecture and staged roadmap (`v0.1` -> `v2.0`).
 
-## Why bellhop
+## Why `bellhop-ai`
 
-- **Stretch every usage bucket you already pay for:** Keep your strongest model focused on architecture, decisions, and review while delegating implementation, exploration, retries, and cross-checks to separate subscriptions (`Codex`, `Gemini`/`Antigravity`, `Claude`), cheap APIs, or a local LLM (`Ollama`, `LM Studio`, `oMLX`) — or lower tiers within a single subscription.
-- **Never trust "All tests pass!" blindly:** Workers run inside isolated Git worktrees, and a **zero-token deterministic gate** verifies actual commits, diff scope, executed tests, new-test failure on the base commit, protected paths, and sourced research claims before changes land.
-- **No harness lock-in:** bellhop augments your existing app instead of replacing it, while respecting each repo's own `AGENTS.md`, `SKILL.md`, and project settings.
+- **Never trust "All tests pass!" blindly:** A zero-token deterministic **Two-Tier Truth Gate** (`bellhop-ai verify`) separates deterministic hard blocks (missing/mismatched commits, zero-test runs, `conftest.py`/runner tampering, protected-path edits, invisible-Unicode rules injection) from advisory warnings, while keeping human diff review mandatory.
+- **Keep sessions crisp across resets:** `bellhop-ai handoff` builds a `<2 KB` repo-reconciled `.bellhop/HANDOFF.md` plus plain-English `WORK_LOG.md` digests and SHA-anchored `check-claims` verification.
+- **No harness lock-in:** `bellhop-ai` augments your existing AI app instead of replacing it, respects each repo's `AGENTS.md` / `SKILL.md` / `CLAUDE.md`, and gates repo-defined commands behind Workspace Trust (`approvals.toml`).
 
 ---
 
-## v0 PowerShell Kit (Legacy Reference in `queue/`)
-
-The current v0 scripts in `queue/` are Windows PowerShell scripts proven on an earlier pilot project. They remain runnable while Phase 1 replaces them with cross-platform Python (`src/bellhop/`):
-
-### Prerequisites (v0)
-- **Git** (2.20+ with worktree support)
-- **PowerShell** (Windows PowerShell 5.1 or PowerShell 7+)
-- **Lead model interface** and **Worker CLI**
-
-### Quick Install (v0)
-1. Clone `bellhop/` into your environment.
-2. Run the installer pointing to a target repository:
-   `powershell -ExecutionPolicy Bypass -File bellhop\install.ps1 -Project <repo-path>`
-3. Configure `.agents\queue\kit.settings.json` with your worker command and project test commands.
-
-### Folder Overview (Current)
+## Repository Layout
 
 | Folder | Contents |
 |---|---|
-| `docs/` | Architecture blueprint & Phase 1 build plan (`BLUEPRINT.md`) |
+| `docs/` | Locked decisions ([`DECISIONS.md`](docs/DECISIONS.md)), research synthesis ([`RESEARCH_SYNTHESIS.md`](docs/RESEARCH_SYNTHESIS.md)), and staged blueprint ([`BLUEPRINT.md`](docs/BLUEPRINT.md)) |
 | `discovery/` | Scope discovery guide (`DISCOVERY.md`), question bank (`QUESTIONS.md`), and scope template (`SCOPE.md`) |
-| `queue/` | v0 PowerShell orchestration scripts (`roles`, `start_task`, `watch_tasks`, `review_task`, `check_round`, `remove_task`, `close_window`) |
+| `queue/` | Legacy v0 Windows PowerShell scripts (reference while `v0.1`–`v0.2` Rust commands replace them) |
 | `templates/` | Starter coordination templates (`AGENTS.md`, `COORDINATION.md`, `AGENT_STATUS.md`, `CLAUDE.md`, `WORK_LOG.md`) |
-| `tests/` | Automated suite verifying the v0 scripts, installer, and hygiene rules (`pytest`) |
+| `tests/` | Legacy v0 PowerShell verification and repository hygiene suite (`tests/test_kit.py`) |
 
-### Engineering Lessons Carried Into Phase 1
+---
 
-Lessons distilled from v0 pilot rounds and architecture review:
-1. **Separate versioned package:** Downstream projects pin releases and store repo-specific test commands, sensitive paths, and rules in project config rather than modifying core verifier files.
-2. **Usage-aware roles:** Rank lead roles and worker fallback lists by capability and remaining limit; mark unmeasurable quotas as `"unknown"` rather than guessing.
-3. **Mechanical checks first (0 tokens):** Verify new tests fail on the base commit, compare reported commits/files/test counts directly against git and test runner output, and ignore whitespace noise in sensitive diffs.
-4. **Reuse before building:** Every build task checks existing repo helpers, official docs, and established permissive open-source packages before inventing custom code.
-5. **Cross-family review & plain-language docs:** Have a different model family double-check sensitive diffs, keep long documentation concise until release sweeps, and measure rounds empirically via paired benchmarks (`Harbor` / `SWE-bench`).
-6. **Respect provider terms:** Multi-provider routing is for coordinating tools and endpoints you legitimately hold; never hardcode credentials or private data into Git.
+## Legacy v0 PowerShell Kit (`queue/`)
+
+The v0 Windows PowerShell scripts in `queue/` remain runnable as a reference during the `v0.1` Rust build:
+
+- **Prerequisites (v0):** Git 2.20+, Windows PowerShell 5.1 or PowerShell 7+.
+- **Install into a target repo:**
+  `powershell -ExecutionPolicy Bypass -File bellhop\install.ps1 -Project <repo-path>`
+- **Run hygiene & legacy kit tests:**
+  `python -m pytest tests/test_kit.py`
 
 ## License
 
