@@ -1,5 +1,7 @@
 //! Thin CLI entry point for `bellhop-ai`.
 
+mod delegation;
+
 use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -14,11 +16,13 @@ use bellhop_core::trust::ApprovalStore;
 use bellhop_core::verify::{TaskType, VerifyOptions, VerifyReport, VerifyStatus, verify_repo};
 use bellhop_core::{BellhopError, Result};
 
+use delegation::{CliRole, CliScope, WorktreeAction};
+
 #[derive(Debug, Parser)]
 #[command(
     name = "bellhop-ai",
     version,
-    about = "Local AI coding sidecar, Truth Gate, and <2 KB session handoff tool."
+    about = "Local AI coding sidecar, Truth Gate, <2 KB session handoff, and cross-bucket delegation."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -35,16 +39,12 @@ enum CliTaskType {
 enum Commands {
     /// Create a minimal `.bellhop.toml` (`schema_version = 1`) respecting AGENTS.md/SKILL.md.
     Init {
-        /// Target repository directory (default: current directory).
         #[arg(default_value = ".")]
         repo: PathBuf,
-        /// Override inferred test command.
         #[arg(long)]
         test_command: Option<String>,
-        /// Overwrite an existing `.bellhop.toml`.
         #[arg(long)]
         force: bool,
-        /// Emit machine-readable JSON output.
         #[arg(long)]
         json: bool,
     },
@@ -55,132 +55,172 @@ enum Commands {
     },
     /// Run the Two-Tier Deterministic Truth Gate against a repository.
     Verify {
-        /// Target repository directory (default: current directory).
         #[arg(default_value = ".")]
         repo: PathBuf,
-        /// Base commit/branch ref for diff and fork-safe CI config loading.
         #[arg(long)]
         base: Option<String>,
-        /// Expected commit SHA to verify against HEAD.
         #[arg(long)]
         commit: Option<String>,
-        /// Allow expected commit SHA to be an ancestor rather than HEAD.
         #[arg(long)]
         allow_non_head: bool,
-        /// Allow uncommitted changes outside scratch during local iteration (disabled in --ci).
         #[arg(long)]
         allow_dirty: bool,
-        /// Fork-safe CI mode: reads `.bellhop.toml` from base ref and disables --unverified.
         #[arg(long)]
         ci: bool,
-        /// Re-run passing tests a second time to catch flaky non-determinism.
         #[arg(long)]
         strict_flaky: bool,
-        /// Task type (`bugfix` enables base-commit fail-to-pass verification when base is known).
         #[arg(long, value_enum, default_value_t = CliTaskType::General)]
         task_type: CliTaskType,
-        /// Human-TTY-only escape hatch recording an UNVERIFIED audit entry.
         #[arg(long, requires = "reason")]
         unverified: bool,
-        /// Explanation recorded in `.bellhop/unverified-audit.jsonl` when `--unverified` is set.
         #[arg(long, requires = "unverified")]
         reason: Option<String>,
-        /// Test command timeout in seconds.
         #[arg(long, default_value_t = 300)]
         timeout: u64,
-        /// Claimed changed file(s) to reconcile against `git diff` (repeatable).
         #[arg(long = "claim-file")]
         claim_files: Vec<String>,
-        /// Optional output path for SARIF 2.1.0 JSON report (primarily in `--ci`).
         #[arg(long)]
         sarif: Option<PathBuf>,
-        /// Emit machine-readable JSON output.
         #[arg(long)]
         json: bool,
     },
     /// Stage 0-2 Pre-Flight Gap Check and repo-grounded starter prompt suggestions.
     Preflight {
-        /// Target repository directory (default: current directory).
         #[arg(default_value = ".")]
         repo: PathBuf,
-        /// Planned task prompt to inspect for missing scope/acceptance checks.
         #[arg(long)]
         prompt: Option<String>,
-        /// Show repo-grounded starter prompt suggestions (useful when starting fresh).
         #[arg(long)]
         suggest: bool,
-        /// Persist `.bellhop/active-spec.json` locking base SHA, anti-goals, and questions.
         #[arg(long)]
         write_spec: bool,
-        /// Emit machine-readable JSON output.
         #[arg(long)]
         json: bool,
     },
     /// Generate a `<2 KB` repo-reconciled `.bellhop/HANDOFF.md` for clean session resets.
     Handoff {
-        /// Target repository directory (default: current directory).
         #[arg(default_value = ".")]
         repo: PathBuf,
-        /// Explicit next atomic step to pin into HANDOFF.md.
         #[arg(long)]
         next: Option<String>,
-        /// Run `verify` first and embed the live test receipt into HANDOFF.md.
         #[arg(long)]
         verify: bool,
-        /// Allow dirty worktree when `--verify` is also passed.
         #[arg(long)]
         allow_dirty: bool,
-        /// Emit machine-readable JSON output.
         #[arg(long)]
         json: bool,
     },
     /// Verify `verified_at: <sha>` anchors and backticked repo paths/symbols in Markdown docs.
     CheckClaims {
-        /// Markdown files to check (defaults to WORK_LOG.md and docs/adr/*.md).
         files: Vec<String>,
-        /// Target repository directory (default: current directory).
         #[arg(long, default_value = ".")]
         repo: PathBuf,
-        /// Emit machine-readable JSON output.
         #[arg(long)]
         json: bool,
     },
     /// Append a plain-English, SHA-anchored entry to `WORK_LOG.md` from real Git commits.
     Digest {
-        /// Target repository directory (default: current directory).
         #[arg(default_value = ".")]
         repo: PathBuf,
-        /// Heading for the work-log entry.
         #[arg(long)]
         title: String,
-        /// Optional base commit/branch ref to summarize `base..HEAD`.
         #[arg(long)]
         base: Option<String>,
-        /// Plain-English summary note for human readers.
         #[arg(long)]
         summary: Option<String>,
-        /// Rejected alternative to record (repeatable).
         #[arg(long = "rejected")]
         rejected: Vec<String>,
-        /// Emit machine-readable JSON output.
         #[arg(long)]
         json: bool,
     },
     /// Audit env/API-key leaks, `.env` tracking, invisible-Unicode rules, and optional `selftest`.
     Doctor {
-        /// Target repository directory (default: current directory).
         #[arg(default_value = ".")]
         repo: PathBuf,
-        /// Run an isolated sandboxed self-test proving gate & handoff behavior locally.
         #[arg(long)]
         selftest: bool,
-        /// Emit machine-readable JSON output.
         #[arg(long)]
         json: bool,
     },
     /// Run a 1-command sandboxed self-test proving Bellhop works locally.
     Selftest {
-        /// Emit machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+    },
+    /// One-time machine setup: detect installed CLIs and local loopback LLMs into config.toml.
+    Setup {
+        #[arg(long)]
+        no_probe: bool,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List configured or detected providers with billing route and quota status.
+    Providers {
+        #[arg(long)]
+        detect: bool,
+        #[arg(long)]
+        no_probe: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show configured user role assignments (`lead`, `builder`, `fast_helper`, `blind_reviewer`, `rescue`).
+    Roles {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Manage short-path isolated Git worktrees for delegated tasks.
+    Worktree {
+        #[command(subcommand)]
+        action: WorktreeAction,
+    },
+    /// Delegate a task to a role/provider inside an isolated worktree under the billing firewall.
+    Delegate {
+        task_id: String,
+        #[arg(long)]
+        prompt: String,
+        #[arg(long, value_enum, default_value_t = CliRole::Builder)]
+        role: CliRole,
+        #[arg(long)]
+        provider: Option<String>,
+        #[arg(long, value_enum, default_value_t = CliScope::ReadOnly)]
+        scope: CliScope,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long, default_value_t = 300)]
+        timeout: u64,
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run a `MARCH` information-asymmetric blind cross-family review on a diff.
+    Review {
+        #[arg(default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        base: String,
+        #[arg(long)]
+        builder_provider: Option<String>,
+        #[arg(long)]
+        spec: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long, default_value_t = 300)]
+        timeout: u64,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Rebase, re-verify via Truth Gate, and atomically CAS-land a task worktree onto target branch.
+    Land {
+        task_id: String,
+        #[arg(long)]
+        target: Option<String>,
+        #[arg(long)]
+        delete_branch: bool,
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
         #[arg(long)]
         json: bool,
     },
@@ -188,7 +228,6 @@ enum Commands {
 
 #[derive(Debug, Subcommand)]
 enum TrustAction {
-    /// Check if a repo command is approved in Workspace Trust.
     Check {
         command: String,
         #[arg(long, default_value = ".")]
@@ -196,7 +235,6 @@ enum TrustAction {
         #[arg(long)]
         json: bool,
     },
-    /// Approve a repo command's SHA-256 fingerprint in Workspace Trust.
     Approve {
         command: String,
         #[arg(long, default_value = ".")]
@@ -204,12 +242,10 @@ enum TrustAction {
         #[arg(long)]
         json: bool,
     },
-    /// List stored Workspace Trust approvals.
     List {
         #[arg(long)]
         json: bool,
     },
-    /// Revoke approvals for a repository (or a specific command).
     Revoke {
         #[arg(long, default_value = ".")]
         repo: PathBuf,
@@ -241,35 +277,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             test_command,
             force,
             json,
-        } => {
-            let report = init_repo(&repo, test_command.as_deref(), force)?;
-            if json {
-                println!("{}", serde_json::to_string_pretty(&report).unwrap());
-            } else if report.kept_existing {
-                anstream::println!(
-                    "Kept existing {} (use --force to overwrite).",
-                    report.config_path.display()
-                );
-            } else {
-                anstream::println!("Initialized {}", report.config_path.display());
-                if !report.inferred_test_command.is_empty() {
-                    anstream::println!("  test_command: {}", report.inferred_test_command);
-                }
-                if !report.instructions.agents_md.is_empty() {
-                    anstream::println!(
-                        "  respected AGENTS.md: {}",
-                        report.instructions.agents_md.join(", ")
-                    );
-                }
-                if !report.instructions.skill_md.is_empty() {
-                    anstream::println!(
-                        "  respected SKILL.md: {}",
-                        report.instructions.skill_md.join(", ")
-                    );
-                }
-            }
-            Ok(ExitCode::SUCCESS)
-        }
+        } => cmd_init(repo, test_command, force, json),
         Commands::Trust { action } => run_trust(action),
         Commands::Verify {
             repo,
@@ -320,42 +328,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             suggest,
             write_spec,
             json,
-        } => {
-            let report = run_preflight(&repo, prompt.as_deref(), write_spec)?;
-            if json {
-                println!("{}", serde_json::to_string_pretty(&report).unwrap());
-            } else {
-                if report.stage == PreflightStage::Stage0Silent && !suggest {
-                    anstream::println!(
-                        "Preflight: clear & specific (0 questions; test_command: {}).",
-                        if report.test_command.is_empty() {
-                            "none"
-                        } else {
-                            &report.test_command
-                        }
-                    );
-                } else if !report.questions.is_empty() {
-                    anstream::println!("Pre-Flight Questions (defaults recommended):");
-                    for (idx, q) in report.questions.iter().enumerate() {
-                        anstream::println!("  {}. {} [default: {}]", idx + 1, q.question, q.default);
-                    }
-                    anstream::println!("\nPinned Anti-Goals:");
-                    for g in &report.anti_goals {
-                        anstream::println!("  - {g}");
-                    }
-                }
-                if (suggest || prompt.is_none()) && !report.starter_prompts.is_empty() {
-                    anstream::println!("\nSuggested Starter Prompts (grounded in this repo):");
-                    for sp in &report.starter_prompts {
-                        anstream::println!("  [{}]\n    {}", sp.title, sp.prompt);
-                    }
-                }
-                if let Some(p) = &report.spec_path {
-                    anstream::println!("\nSaved active spec: {}", p.display());
-                }
-            }
-            Ok(ExitCode::SUCCESS)
-        }
+        } => cmd_preflight(repo, prompt, suggest, write_spec, json),
         Commands::Handoff {
             repo,
             next,
@@ -387,35 +360,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Commands::CheckClaims { files, repo, json } => {
-            let report = check_claims(&repo, &files)?;
-            if json {
-                println!("{}", serde_json::to_string_pretty(&report).unwrap());
-            } else {
-                anstream::println!(
-                    "Checked {} file(s): {} verified, {} stale",
-                    report.checked_files.len(),
-                    report.verified_count,
-                    report.stale_count
-                );
-                for f in &report.findings {
-                    if f.status == bellhop_core::handoff::ClaimStatus::Stale {
-                        anstream::println!(
-                            "  [STALE] {}:{}: {} ({})",
-                            f.source_file,
-                            f.line,
-                            f.claim,
-                            f.detail
-                        );
-                    }
-                }
-            }
-            Ok(if report.stale_count == 0 {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::from(2)
-            })
-        }
+        Commands::CheckClaims { files, repo, json } => cmd_check_claims(files, repo, json),
         Commands::Digest {
             repo,
             title,
@@ -448,62 +393,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             repo,
             selftest,
             json,
-        } => {
-            let rep = run_doctor(Some(&repo), selftest, None)?;
-            if json {
-                println!("{}", serde_json::to_string_pretty(&rep).unwrap());
-            } else {
-                anstream::println!(
-                    "bellhop-ai doctor: {}",
-                    if rep.healthy { "HEALTHY" } else { "ISSUES FOUND" }
-                );
-                anstream::println!(
-                    "  git: {}",
-                    rep.git_version.as_deref().unwrap_or("NOT FOUND")
-                );
-                if !rep.env_leaks.is_empty() {
-                    anstream::println!("  sensitive env vars visible (strip for subscription workers):");
-                    for e in &rep.env_leaks {
-                        anstream::println!("    - {}: {}", e.var_name, e.risk);
-                    }
-                }
-                if !rep.tracked_dotenv_files.is_empty() {
-                    anstream::println!(
-                        "  [CRITICAL] Tracked .env file(s) in Git: {}",
-                        rep.tracked_dotenv_files.join(", ")
-                    );
-                }
-                if !rep.unicode_findings.is_empty() {
-                    anstream::println!("  rules-file Unicode/comment findings:");
-                    for u in &rep.unicode_findings {
-                        anstream::println!(
-                            "    - {}:{}:{} [{}] {}",
-                            u.file,
-                            u.line,
-                            u.column,
-                            u.codepoint,
-                            u.description
-                        );
-                    }
-                }
-                if let Some(st) = &rep.selftest {
-                    anstream::println!("\nSelftest ({}):", if st.passed { "PASS" } else { "FAIL" });
-                    for c in &st.checks {
-                        anstream::println!(
-                            "  [{}] {}: {}",
-                            if c.passed { "OK" } else { "FAIL" },
-                            c.name,
-                            c.detail
-                        );
-                    }
-                }
-            }
-            Ok(if rep.healthy {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::from(2)
-            })
-        }
+        } => cmd_doctor(repo, selftest, json),
         Commands::Selftest { json } => {
             let st = run_selftest()?;
             if json {
@@ -525,7 +415,217 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 ExitCode::from(2)
             })
         }
+        Commands::Setup {
+            no_probe,
+            dry_run,
+            json,
+        } => delegation::cmd_setup(no_probe, dry_run, json),
+        Commands::Providers {
+            detect,
+            no_probe,
+            json,
+        } => delegation::cmd_providers(detect, no_probe, json),
+        Commands::Roles { json } => delegation::cmd_roles(json),
+        Commands::Worktree { action } => delegation::cmd_worktree(action),
+        Commands::Delegate {
+            task_id,
+            prompt,
+            role,
+            provider,
+            scope,
+            model,
+            timeout,
+            repo,
+            json,
+        } => delegation::cmd_delegate(
+            task_id, prompt, role, provider, scope, model, timeout, repo, json,
+        ),
+        Commands::Review {
+            repo,
+            base,
+            builder_provider,
+            spec,
+            dry_run,
+            timeout,
+            json,
+        } => delegation::cmd_review(repo, base, builder_provider, spec, dry_run, timeout, json),
+        Commands::Land {
+            task_id,
+            target,
+            delete_branch,
+            repo,
+            json,
+        } => delegation::cmd_land(task_id, target, delete_branch, repo, json),
     }
+}
+
+fn cmd_init(
+    repo: PathBuf,
+    test_command: Option<String>,
+    force: bool,
+    json: bool,
+) -> Result<ExitCode> {
+    let report = init_repo(&repo, test_command.as_deref(), force)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report).unwrap());
+    } else if report.kept_existing {
+        anstream::println!(
+            "Kept existing {} (use --force to overwrite).",
+            report.config_path.display()
+        );
+    } else {
+        anstream::println!("Initialized {}", report.config_path.display());
+        if !report.inferred_test_command.is_empty() {
+            anstream::println!("  test_command: {}", report.inferred_test_command);
+        }
+        if !report.instructions.agents_md.is_empty() {
+            anstream::println!(
+                "  respected AGENTS.md: {}",
+                report.instructions.agents_md.join(", ")
+            );
+        }
+        if !report.instructions.skill_md.is_empty() {
+            anstream::println!(
+                "  respected SKILL.md: {}",
+                report.instructions.skill_md.join(", ")
+            );
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_preflight(
+    repo: PathBuf,
+    prompt: Option<String>,
+    suggest: bool,
+    write_spec: bool,
+    json: bool,
+) -> Result<ExitCode> {
+    let report = run_preflight(&repo, prompt.as_deref(), write_spec)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report).unwrap());
+        return Ok(ExitCode::SUCCESS);
+    }
+    if report.stage == PreflightStage::Stage0Silent && !suggest {
+        anstream::println!(
+            "Preflight: clear & specific (0 questions; test_command: {}).",
+            if report.test_command.is_empty() {
+                "none"
+            } else {
+                &report.test_command
+            }
+        );
+    } else if !report.questions.is_empty() {
+        anstream::println!("Pre-Flight Questions (defaults recommended):");
+        for (idx, q) in report.questions.iter().enumerate() {
+            anstream::println!("  {}. {} [default: {}]", idx + 1, q.question, q.default);
+        }
+        anstream::println!("\nPinned Anti-Goals:");
+        for g in &report.anti_goals {
+            anstream::println!("  - {g}");
+        }
+    }
+    if (suggest || prompt.is_none()) && !report.starter_prompts.is_empty() {
+        anstream::println!("\nSuggested Starter Prompts (grounded in this repo):");
+        for sp in &report.starter_prompts {
+            anstream::println!("  [{}]\n    {}", sp.title, sp.prompt);
+        }
+    }
+    if let Some(p) = &report.spec_path {
+        anstream::println!("\nSaved active spec: {}", p.display());
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_check_claims(files: Vec<String>, repo: PathBuf, json: bool) -> Result<ExitCode> {
+    let report = check_claims(&repo, &files)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report).unwrap());
+    } else {
+        anstream::println!(
+            "Checked {} file(s): {} verified, {} stale",
+            report.checked_files.len(),
+            report.verified_count,
+            report.stale_count
+        );
+        for f in &report.findings {
+            if f.status == bellhop_core::handoff::ClaimStatus::Stale {
+                anstream::println!(
+                    "  [STALE] {}:{}: {} ({})",
+                    f.source_file,
+                    f.line,
+                    f.claim,
+                    f.detail
+                );
+            }
+        }
+    }
+    Ok(if report.stale_count == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(2)
+    })
+}
+
+fn cmd_doctor(repo: PathBuf, selftest: bool, json: bool) -> Result<ExitCode> {
+    let rep = run_doctor(Some(&repo), selftest, None)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&rep).unwrap());
+        return Ok(if rep.healthy {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::from(2)
+        });
+    }
+    anstream::println!(
+        "bellhop-ai doctor: {}",
+        if rep.healthy { "HEALTHY" } else { "ISSUES FOUND" }
+    );
+    anstream::println!(
+        "  git: {}",
+        rep.git_version.as_deref().unwrap_or("NOT FOUND")
+    );
+    if !rep.env_leaks.is_empty() {
+        anstream::println!("  sensitive env vars visible (strip for subscription workers):");
+        for e in &rep.env_leaks {
+            anstream::println!("    - {}: {}", e.var_name, e.risk);
+        }
+    }
+    if !rep.tracked_dotenv_files.is_empty() {
+        anstream::println!(
+            "  [CRITICAL] Tracked .env file(s) in Git: {}",
+            rep.tracked_dotenv_files.join(", ")
+        );
+    }
+    if !rep.unicode_findings.is_empty() {
+        anstream::println!("  rules-file Unicode/comment findings:");
+        for u in &rep.unicode_findings {
+            anstream::println!(
+                "    - {}:{}:{} [{}] {}",
+                u.file,
+                u.line,
+                u.column,
+                u.codepoint,
+                u.description
+            );
+        }
+    }
+    if let Some(st) = &rep.selftest {
+        anstream::println!("\nSelftest ({}):", if st.passed { "PASS" } else { "FAIL" });
+        for c in &st.checks {
+            anstream::println!(
+                "  [{}] {}: {}",
+                if c.passed { "OK" } else { "FAIL" },
+                c.name,
+                c.detail
+            );
+        }
+    }
+    Ok(if rep.healthy {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(2)
+    })
 }
 
 fn print_verify_report(report: &VerifyReport) {

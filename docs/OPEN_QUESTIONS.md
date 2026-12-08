@@ -9,11 +9,11 @@
 
 | ID | Question | Recommended Default (Active Unless You Override) | Status |
 |---|---|---|---|
-| **Q1** | Should we keep Rust files compact (~150–400 lines per file) before `v0.2` so humans and AI models only need small reads? | **Yes — split `verify.rs` and `test_normalizer.rs` into small submodules now.** | Proceeding with default |
-| **Q2** | Should we publish a GitHub Release tag (`v0.1.0`) right now, or dogfood `v0.1` privately on `e:\bellhop` and a test repo first? | **Dogfood `v0.1` privately first**, then tag `v0.1.0` once you've tried the CLI yourself (`bellhop-ai selftest`, `preflight --suggest`, `verify`, `handoff`). | Waiting on your preference |
+| **Q1** | Should we keep Rust files compact (~150–400 lines per file) before `v0.2` so humans and AI models only need small reads? | **Yes — split `verify.rs` and `test_normalizer.rs` into small submodules now.** | Done (`4054738`) |
+| **Q2** | Should we publish a GitHub Release tag (`v0.1.0`) right now, or dogfood `v0.1` privately on `e:\bellhop` and a test repo first? | **Dogfood `v0.1` privately first**, then tag `v0.1.0` once you've tried the CLI yourself (`bellhop-ai selftest`, `preflight --suggest`, `verify`, `handoff`). | Approved default (dogfooding) |
 | **Q3** | For **opt-in-only telemetry (`v0.3+`)** and **verified auto-updates (`v0.3+`/`v1.0+`)**, should telemetry stay `default = OFF` with allowlist-only anonymized rule counts (zero code/paths/secrets/prompts), and updates require checksum/signature verification? | **Yes (`default = OFF`, allowlist-only metrics, signed `cargo-dist` releases).** | Locked in `DECISIONS.md` |
 | **Q4** | When should we run the next full **Deep Research** round? | **Wait until right before `v0.3`/`v2.0`** (covering Anti-"Meat-Proxy" UX, `perks.toml`, `Tauri v2` vs `GPUI`/`Iced`, and ML routing calibration after `Harbor` data exists). | Deferred to `v0.3`/`v2.0` |
-| **Q5** | How would you like to kick off **`v0.2`** (cross-bucket delegation, billing/MCP firewall, short-path Windows worktrees, blind cross-family review, atomic `land`)? | Run `bellhop-ai handoff` on `e:\bellhop` and start a clean fresh session anchored by `.bellhop/HANDOFF.md` + `docs/DECISIONS.md`. | Ready when you are |
+| **Q5** | How would you like to kick off **`v0.2`** (cross-bucket delegation, billing/MCP firewall, short-path Windows worktrees, blind cross-family review, atomic `land`)? | Run `bellhop-ai handoff` on `e:\bellhop` and start a clean fresh session anchored by `.bellhop/HANDOFF.md` + `docs/DECISIONS.md`. | Done (`v0.2` implemented & tested) |
 
 ---
 

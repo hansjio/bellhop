@@ -1,16 +1,21 @@
-//! Core library for `bellhop-ai` (`v0.1`).
+//! Core library for `bellhop-ai` (`v0.1` + `v0.2`).
 
 pub mod config;
 pub mod doctor;
+pub mod firewall;
 pub mod git;
+pub mod global_config;
 pub mod handoff;
 pub mod init;
 pub mod preflight;
 pub mod process;
+pub mod providers;
+pub mod review;
 pub mod test_normalizer;
 pub mod trust;
 pub mod unicode;
 pub mod verify;
+pub mod worktree;
 
 use thiserror::Error;
 

@@ -1,0 +1,405 @@
+//! CLI handlers for `v0.2` commands (`setup`, `providers`, `roles`, `worktree`, `delegate`, `review`, `land`).
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::{Subcommand, ValueEnum};
+
+use bellhop_core::global_config::{GlobalConfig, RoleKind, WorkerScope};
+use bellhop_core::providers::{
+    ProviderRequest, detect_installed_providers, run_provider, setup_global_config,
+};
+use bellhop_core::review::{BlindVerdict, build_blind_review_bundle, run_blind_review};
+use bellhop_core::verify::VerifyOptions;
+use bellhop_core::worktree::WorktreeManager;
+use bellhop_core::{BellhopError, Result};
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum CliRole {
+    Lead,
+    Builder,
+    FastHelper,
+    BlindReviewer,
+    Rescue,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum CliScope {
+    ReadOnly,
+    WorktreeWrite,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum WorktreeAction {
+    /// Create or open an isolated short-path worktree for a task.
+    Create {
+        task_id: String,
+        #[arg(long)]
+        base: Option<String>,
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List Git worktrees for the repository.
+    List {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Save non-secret uncommitted edits as a cooldown WIP checkpoint commit.
+    Wip {
+        task_id: String,
+        #[arg(long, default_value = "quota cooldown")]
+        reason: String,
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove a task worktree (and optionally delete its task branch).
+    Remove {
+        task_id: String,
+        #[arg(long)]
+        force: bool,
+        #[arg(long)]
+        delete_branch: bool,
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+    },
+}
+
+pub fn cmd_setup(no_probe: bool, dry_run: bool, json: bool) -> Result<ExitCode> {
+    let (path, cfg, detected) = setup_global_config(None, !no_probe, dry_run)?;
+    if json {
+        let payload = serde_json::json!({
+            "config_path": path,
+            "dry_run": dry_run,
+            "detected_providers": detected,
+            "roles": cfg.roles,
+        });
+        println!("{}", serde_json::to_string_pretty(&payload).unwrap());
+    } else {
+        anstream::println!(
+            "bellhop-ai setup{} -> {}",
+            if dry_run { " (dry-run)" } else { "" },
+            path.display()
+        );
+        anstream::println!(
+            "  detected providers: {}",
+            if detected.is_empty() {
+                "none".to_string()
+            } else {
+                detected.join(", ")
+            }
+        );
+        anstream::println!("  lead: {:?}", cfg.roles.lead);
+        anstream::println!("  builder: {:?}", cfg.roles.builder);
+        anstream::println!("  blind_reviewer: {:?}", cfg.roles.blind_reviewer);
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+pub fn cmd_providers(detect: bool, no_probe: bool, json: bool) -> Result<ExitCode> {
+    let items = if detect {
+        detect_installed_providers(!no_probe)
+    } else {
+        let (_, loaded) = GlobalConfig::load_or_default(None)?;
+        loaded.config.providers
+    };
+    if json {
+        println!("{}", serde_json::to_string_pretty(&items).unwrap());
+    } else if items.is_empty() {
+        anstream::println!("No providers configured. Run `bellhop-ai setup` first.");
+    } else {
+        for (name, p) in &items {
+            anstream::println!(
+                "{name} ({:?})  route={:?}  billing={:?}  overage={:?}  quota={}",
+                p.kind,
+                p.auth_route,
+                p.billing_mode,
+                p.overage_policy,
+                p.quota_remaining
+            );
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+pub fn cmd_roles(json: bool) -> Result<ExitCode> {
+    let (_, loaded) = GlobalConfig::load_or_default(None)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&loaded.config.roles).unwrap());
+    } else {
+        let r = &loaded.config.roles;
+        anstream::println!("lead: {:?}", r.lead);
+        anstream::println!("builder: {:?}", r.builder);
+        anstream::println!("fast_helper: {:?}", r.fast_helper);
+        anstream::println!("blind_reviewer: {:?}", r.blind_reviewer);
+        anstream::println!("rescue: {:?}", r.rescue);
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+pub fn cmd_worktree(action: WorktreeAction) -> Result<ExitCode> {
+    match action {
+        WorktreeAction::Create {
+            task_id,
+            base,
+            repo,
+            json,
+        } => {
+            let mgr = WorktreeManager::discover(&repo)?;
+            let info = mgr.create(&task_id, base.as_deref())?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&info).unwrap());
+            } else {
+                anstream::println!(
+                    "Worktree ready: {} (branch {}, base {})",
+                    info.path.display(),
+                    info.branch,
+                    &info.base_sha[..info.base_sha.len().min(7)]
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        WorktreeAction::List { repo, json } => {
+            let mgr = WorktreeManager::discover(&repo)?;
+            let entries = mgr.list()?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&entries).unwrap());
+            } else {
+                for (wt, br) in entries {
+                    anstream::println!("{wt}  branch={br}");
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        WorktreeAction::Wip {
+            task_id,
+            reason,
+            repo,
+            json,
+        } => {
+            let mgr = WorktreeManager::discover(&repo)?;
+            let sha = mgr.commit_wip(&task_id, &reason)?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({ "wip_sha": sha })).unwrap()
+                );
+            } else {
+                match sha {
+                    Some(s) => anstream::println!("Saved WIP commit {s}"),
+                    None => anstream::println!("No uncommitted worktree edits to checkpoint."),
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        WorktreeAction::Remove {
+            task_id,
+            force,
+            delete_branch,
+            repo,
+        } => {
+            let mgr = WorktreeManager::discover(&repo)?;
+            mgr.remove(&task_id, force, delete_branch)?;
+            anstream::println!("Removed worktree for {task_id}");
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn cmd_delegate(
+    task_id: String,
+    prompt: String,
+    role: CliRole,
+    provider_override: Option<String>,
+    scope: CliScope,
+    model: Option<String>,
+    timeout: u64,
+    repo: PathBuf,
+    json: bool,
+) -> Result<ExitCode> {
+    let (_, loaded) = GlobalConfig::load_or_default(None)?;
+    let cfg = loaded.config;
+    let mgr = WorktreeManager::discover(&repo)?;
+    let wt = mgr.create(&task_id, None)?;
+
+    let role_kind = match role {
+        CliRole::Lead => RoleKind::Lead,
+        CliRole::Builder => RoleKind::Builder,
+        CliRole::FastHelper => RoleKind::FastHelper,
+        CliRole::BlindReviewer => RoleKind::BlindReviewer,
+        CliRole::Rescue => RoleKind::Rescue,
+    };
+    let worker_scope = match scope {
+        CliScope::ReadOnly => WorkerScope::ReadOnly,
+        CliScope::WorktreeWrite => WorkerScope::WorktreeWrite,
+    };
+
+    let (prov_name, entry) = if let Some(ref explicit) = provider_override {
+        let p = cfg.providers.get(explicit).ok_or_else(|| {
+            BellhopError::Config(format!("Unknown provider '{explicit}' in config.toml."))
+        })?;
+        (explicit.as_str(), p)
+    } else {
+        let candidates = cfg.providers_for_role(role_kind);
+        *candidates.first().ok_or_else(|| {
+            BellhopError::Config(format!(
+                "No enabled providers configured for role {:?}. Run `bellhop-ai setup`.",
+                role_kind
+            ))
+        })?
+    };
+
+    let req = ProviderRequest {
+        prompt,
+        scope: worker_scope,
+        model_override: model,
+        timeout_secs: timeout,
+    };
+    let res = run_provider(prov_name, entry, &req, &wt.path)?;
+
+    // Save WIP checkpoint automatically if worker hit quota cooldown.
+    let wip_sha = if res.signal.starts_with("usage_limit_exceeded") {
+        mgr.commit_wip(&task_id, "usage limit cooldown").ok().flatten()
+    } else {
+        None
+    };
+
+    if json {
+        let payload = serde_json::json!({
+            "worktree": wt.path,
+            "branch": wt.branch,
+            "result": res,
+            "wip_sha": wip_sha,
+        });
+        println!("{}", serde_json::to_string_pretty(&payload).unwrap());
+    } else {
+        anstream::println!(
+            "Delegated {} -> {} ({:?}, billing={}, signal={})",
+            task_id,
+            res.provider,
+            res.scope,
+            res.billing_audit,
+            res.signal
+        );
+        if let Some(wip) = wip_sha {
+            anstream::println!("  quota cooldown WIP commit saved: {wip}");
+        }
+        if !res.output.trim().is_empty() {
+            anstream::println!("\n{}", res.output.trim());
+        }
+    }
+
+    Ok(if res.exit_code == 0 && !res.timed_out {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(2)
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn cmd_review(
+    repo: PathBuf,
+    base: String,
+    builder_provider: Option<String>,
+    spec: Option<String>,
+    dry_run: bool,
+    timeout: u64,
+    json: bool,
+) -> Result<ExitCode> {
+    let (_, loaded) = GlobalConfig::load_or_default(None)?;
+    let cfg = loaded.config;
+    let builder_kind = builder_provider
+        .as_deref()
+        .and_then(|name| cfg.providers.get(name))
+        .map(|p| p.kind);
+
+    if dry_run {
+        let bundle = build_blind_review_bundle(&repo, &base, spec.as_deref(), &VerifyOptions::default())?;
+        if json {
+            println!("{}", serde_json::to_string_pretty(&bundle).unwrap());
+        } else {
+            anstream::println!(
+                "MARCH Blind Review Bundle (spec sha256: {})",
+                bundle.spec_sha256
+            );
+            anstream::println!("  verify status: {:?}", bundle.host_verify_status);
+            anstream::println!("  risk surfaces: {:?}", bundle.touched_risk_surfaces);
+            anstream::println!("\n{}", bundle.prompt);
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let res = run_blind_review(
+        &repo,
+        &cfg,
+        &base,
+        builder_kind,
+        spec.as_deref(),
+        &VerifyOptions::default(),
+        timeout,
+    )?;
+
+    if json {
+        println!("{}", serde_json::to_string_pretty(&res).unwrap());
+    } else {
+        anstream::println!(
+            "Blind Review ({}, {:?}, cross_family={}): {:?}",
+            res.reviewer_name,
+            res.reviewer_kind,
+            res.cross_family_verified,
+            res.verdict
+        );
+        if !res.raw_output.trim().is_empty() {
+            anstream::println!("\n{}", res.raw_output.trim());
+        }
+    }
+
+    Ok(match res.verdict {
+        BlindVerdict::Clean => ExitCode::SUCCESS,
+        BlindVerdict::BugFound | BlindVerdict::FlagSpecContradiction | BlindVerdict::ReviewerError => {
+            ExitCode::from(2)
+        }
+    })
+}
+
+pub fn cmd_land(
+    task_id: String,
+    target: Option<String>,
+    delete_branch: bool,
+    repo: PathBuf,
+    json: bool,
+) -> Result<ExitCode> {
+    let mgr = WorktreeManager::discover(&repo)?;
+    let (landed, vrep) = mgr.land(
+        &task_id,
+        target.as_deref(),
+        delete_branch,
+        &VerifyOptions::default(),
+    )?;
+
+    if json {
+        let payload = serde_json::json!({
+            "land": landed,
+            "verify": vrep,
+        });
+        println!("{}", serde_json::to_string_pretty(&payload).unwrap());
+    } else {
+        anstream::println!(
+            "Landed {} onto {} ({} -> {}, backup: {})",
+            landed.task_id,
+            landed.target_branch,
+            &landed.old_target_sha[..landed.old_target_sha.len().min(7)],
+            &landed.landed_sha[..landed.landed_sha.len().min(7)],
+            landed.backup_ref
+        );
+        anstream::println!("  post-rebase verify: {}", vrep.headline);
+    }
+
+    Ok(ExitCode::SUCCESS)
+}

@@ -2,7 +2,7 @@
 
 An open-source (MIT) **local AI coding sidecar, Two-Tier Truth Gate, and `<2 KB` session handoff tool** built in pure Rust (`bellhop-core` + `bellhop-cli`, binary `bellhop-ai`) to work alongside whichever AI coding harness you already use (`Claude`, `Codex`, `Antigravity`, `Cursor`, `Gemini CLI`, or local LLMs).
 
-> **Project status (`v0.1` on `feat/phase1-core`):** Core `v0.1` commands (`init`, `trust`, `verify`, `preflight`, `handoff`, `digest`, `check-claims`, `doctor`, `selftest`) are implemented and tested in Rust. See [`docs/DECISIONS.md`](docs/DECISIONS.md), [`docs/RESEARCH_SYNTHESIS.md`](docs/RESEARCH_SYNTHESIS.md), and [`docs/BLUEPRINT.md`](docs/BLUEPRINT.md) for the locked `v0.1` -> `v2.0` roadmap.
+> **Project status (`v0.1` + `v0.2` on `feat/phase1-core`):** Core Truth Gate & handoff (`v0.1`) and cross-bucket delegation, billing/MCP firewall, short-path worktrees, blind cross-family review, and atomic `land` (`v0.2`) are implemented and tested in pure Rust. See [`docs/DECISIONS.md`](docs/DECISIONS.md), [`docs/RESEARCH_SYNTHESIS.md`](docs/RESEARCH_SYNTHESIS.md), [`docs/BLUEPRINT.md`](docs/BLUEPRINT.md), and [`docs/OPEN_QUESTIONS.md`](docs/OPEN_QUESTIONS.md).
 
 ---
 
@@ -63,6 +63,14 @@ bellhop-ai check-claims WORK_LOG.md
 
 # 6. Audit env/API-key leaks, .env tracking, and invisible Unicode in rules files
 bellhop-ai doctor --selftest
+
+# 7. (v0.2) Detect installed CLIs/local LLMs, delegate in short-path worktrees, blind-review, & land
+bellhop-ai setup
+bellhop-ai providers
+bellhop-ai roles
+bellhop-ai delegate t01 --prompt "Implement X" --role builder --scope worktree-write
+bellhop-ai review --base main --builder-provider agy
+bellhop-ai land t01 --target main --delete-branch
 ```
 
 ---
@@ -78,11 +86,11 @@ bellhop-ai doctor --selftest
 
 ---
 
-## Explicit Limitations (`v0.1`)
+## Explicit Limitations
 
 - **Not an OS kernel sandbox:** Git/worktree checks do not isolate `$HOME` or network access; run untrusted stranger repositories inside a container or VM.
 - **Not a semantic correctness oracle:** Passing tests never verify business logic or security design—human diff review remains essential.
-- **Current scope:** Cross-bucket delegation & billing firewall (`v0.2`), native harness hooks & `Harbor` benchmarks (`v0.3`), and the native Desktop App (`v2.0`) are staged next and not yet part of `v0.1`.
+- **Current scope:** Native harness hooks, optional 3-tool MCP, and `Harbor` benchmarks (`v0.3`), plus the native Desktop App (`v2.0`), are staged next and not yet built.
 
 ---
 
@@ -90,7 +98,7 @@ bellhop-ai doctor --selftest
 
 | Folder | Contents |
 |---|---|
-| `crates/bellhop-core/` | Pure-Rust core library (`git`, `config`, `trust`, `process`, `unicode`, `test_normalizer`, `verify`, `preflight`, `handoff`, `doctor`) |
+| `crates/bellhop-core/` | Pure-Rust core library (`git`, `config`, `global_config`, `trust`, `firewall`, `worktree`, `providers`, `review`, `process`, `unicode`, `test_normalizer`, `verify`, `preflight`, `handoff`, `doctor`) |
 | `crates/bellhop-cli/` | Thin `bellhop-ai` CLI binary and end-to-end integration tests |
 | `docs/` | Locked decisions ([`DECISIONS.md`](docs/DECISIONS.md)), research synthesis ([`RESEARCH_SYNTHESIS.md`](docs/RESEARCH_SYNTHESIS.md)), and staged blueprint ([`BLUEPRINT.md`](docs/BLUEPRINT.md)) |
 | `queue/`, `discovery/`, `templates/` | Legacy v0 Windows PowerShell scripts and starter templates (reference during migration) |

@@ -33,6 +33,31 @@ pub fn run_argv(
     env_overrides: &[(&str, &str)],
     env_removals: &[&str],
 ) -> Result<ProcessOutput> {
+    run_argv_with_env_mode(argv, cwd, timeout, env_overrides, env_removals, false)
+}
+
+/// Run an argv slice with a strict allowlist environment (`cmd.env_clear()` first).
+pub fn run_argv_allowlist_env(
+    argv: &[String],
+    cwd: &Path,
+    timeout: Option<Duration>,
+    allowlist_env: &[(String, String)],
+) -> Result<ProcessOutput> {
+    let pairs: Vec<(&str, &str)> = allowlist_env
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    run_argv_with_env_mode(argv, cwd, timeout, &pairs, &[], true)
+}
+
+fn run_argv_with_env_mode(
+    argv: &[String],
+    cwd: &Path,
+    timeout: Option<Duration>,
+    env_overrides: &[(&str, &str)],
+    env_removals: &[&str],
+    clear_inherited_env: bool,
+) -> Result<ProcessOutput> {
     if argv.is_empty() {
         return Err(BellhopError::Process("Cannot run an empty argv.".into()));
     }
@@ -43,8 +68,12 @@ pub fn run_argv(
         cmd.stdin(Stdio::null());
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
-        for key in env_removals {
-            cmd.env_remove(key);
+        if clear_inherited_env {
+            cmd.env_clear();
+        } else {
+            for key in env_removals {
+                cmd.env_remove(key);
+            }
         }
         for (k, v) in env_overrides {
             cmd.env(k, v);
