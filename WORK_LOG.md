@@ -48,3 +48,29 @@
 - **Rejected Alternatives:**
   - Python-only core (VIRTUAL_ENV leakage)
   - git2/libgit2 C builds on Windows
+
+## v0.2 Cross-Bucket Delegation, Firewall, & Atomic Land (`verified_at: b909960`)
+- **Summary:** Added ~/.config/bellhop-ai/config.toml role routing, allowlist billing/MCP firewall, short-path Windows worktrees (<=240 chars) with atomic CAS land + post-rebase verify, Tier-1 CLI + loopback HTTP adapters, and MARCH blind cross-family review.
+- **Verification:** Not run in this digest call
+- **Commits:**
+  - `b909960 feat(v0.2): implement global config, billing/MCP firewall, short-path worktrees, provider adapters, MARCH review, and atomic land`
+- **Files Touched:**
+  - `Cargo.lock`
+  - `Cargo.toml`
+  - `README.md`
+  - `crates/bellhop-cli/src/delegation.rs`
+  - `crates/bellhop-cli/src/main.rs`
+  - `crates/bellhop-cli/tests/v2_delegation.rs`
+  - `crates/bellhop-core/Cargo.toml`
+  - `crates/bellhop-core/src/firewall.rs`
+  - `crates/bellhop-core/src/global_config.rs`
+  - `crates/bellhop-core/src/lib.rs`
+  - `crates/bellhop-core/src/process.rs`
+  - `crates/bellhop-core/src/providers/cli_adapters.rs`
+  - `crates/bellhop-core/src/providers/local_http.rs`
+  - `crates/bellhop-core/src/providers/mod.rs`
+  - `crates/bellhop-core/src/review.rs`
+  - `crates/bellhop-core/src/worktree.rs`
+  - `docs/OPEN_QUESTIONS.md`
+- **Rejected Alternatives:**
+  - Bundling rustls/ring/aws-lc-rs C-toolchain TLS deps on default build
