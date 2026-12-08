@@ -1,0 +1,500 @@
+//! Deterministic Tier-1 Hard Block and Tier-2 Advisory check implementations.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::time::Duration;
+
+use globset::{Glob, GlobSetBuilder};
+use regex::Regex;
+use tempfile::TempDir;
+
+use crate::config::ProjectConfig;
+use crate::git::GitRunner;
+use crate::test_normalizer::{TestReceipt, TestRunnerKind, execute_and_normalize};
+use crate::{BellhopError, Result};
+
+use super::{GateFinding, VerifyOptions, push_advisory};
+
+pub(super) fn check_expected_commit(
+    git: &GitRunner,
+    head_sha: &str,
+    opts: &VerifyOptions,
+    hard_blocks: &mut Vec<GateFinding>,
+) -> Result<()> {
+    let Some(expected) = &opts.expected_commit else {
+        return Ok(());
+    };
+    if !git.commit_exists(expected)? {
+        hard_blocks.push(GateFinding {
+            rule_id: "commit_missing".into(),
+            message: format!("Reported commit '{expected}' does not exist in this repository."),
+            file: None,
+            line: None,
+        });
+        return Ok(());
+    }
+    let resolved_expected = git.resolve_ref(expected)?;
+    if !opts.allow_non_head_commit && resolved_expected != head_sha {
+        hard_blocks.push(GateFinding {
+            rule_id: "commit_head_mismatch".into(),
+            message: format!(
+                "Reported commit {resolved_expected} does not match current HEAD {head_sha}."
+            ),
+            file: None,
+            line: None,
+        });
+    }
+    Ok(())
+}
+
+pub(super) fn is_scratch_path(rel_path: &str) -> bool {
+    let norm = rel_path.replace('\\', "/");
+    let trimmed = norm.trim_matches('/');
+    trimmed == ".bellhop"
+        || trimmed.starts_with(".bellhop/")
+        || trimmed == ".tmp"
+        || trimmed.starts_with(".tmp/")
+        || trimmed == ".pytest_cache"
+        || trimmed.starts_with(".pytest_cache/")
+        || trimmed == "__pycache__"
+        || trimmed.starts_with("__pycache__/")
+        || trimmed.contains("/__pycache__/")
+        || trimmed == "target"
+        || trimmed.starts_with("target/")
+}
+
+pub(super) fn check_claimed_files(
+    claimed: &[String],
+    actual: &[String],
+    hard_blocks: &mut Vec<GateFinding>,
+) {
+    let actual_set: BTreeSet<String> = actual.iter().map(|s| s.replace('\\', "/")).collect();
+    let claimed_set: BTreeSet<String> = claimed.iter().map(|s| s.replace('\\', "/")).collect();
+    let missing: Vec<String> = claimed_set.difference(&actual_set).cloned().collect();
+    let extra: Vec<String> = actual_set.difference(&claimed_set).cloned().collect();
+    if !missing.is_empty() || !extra.is_empty() {
+        hard_blocks.push(GateFinding {
+            rule_id: "diff_claim_mismatch".into(),
+            message: format!(
+                "Claimed file list does not match git diff (missing_from_diff={missing:?}, unreported_changes={extra:?})."
+            ),
+            file: extra.first().or(missing.first()).cloned(),
+            line: None,
+        });
+    }
+}
+
+pub(super) fn check_protected_paths(
+    patterns: &[String],
+    changed_files: &[String],
+    hard_blocks: &mut Vec<GateFinding>,
+) -> Result<()> {
+    let mut builder = GlobSetBuilder::new();
+    for pat in patterns {
+        let glob = Glob::new(pat).map_err(|e| {
+            BellhopError::Config(format!("Invalid protected_paths glob '{pat}': {e}"))
+        })?;
+        builder.add(glob);
+    }
+    let protected_glob = builder.build().map_err(|e| {
+        BellhopError::Config(format!("Failed to build protected_paths globs: {e}"))
+    })?;
+
+    for f in changed_files {
+        if protected_glob.is_match(f) {
+            hard_blocks.push(GateFinding {
+                rule_id: "protected_path_edit".into(),
+                message: format!("Protected file modified: '{f}'."),
+                file: Some(f.clone()),
+                line: None,
+            });
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn check_report_sprawl(
+    changed_files: &[String],
+    cfg: &ProjectConfig,
+    advisories: &mut Vec<GateFinding>,
+) {
+    for f in changed_files {
+        let upper = f.to_ascii_uppercase();
+        if !is_scratch_path(f)
+            && upper.ends_with(".MD")
+            && (upper.contains("SUMMARY") || upper.contains("REPORT"))
+            && f != "WORK_LOG.md"
+        {
+            push_advisory(
+                advisories,
+                cfg,
+                "unrequested_report_sprawl",
+                format!("Unrequested markdown summary/report modified: '{f}'."),
+                Some(f.clone()),
+                None,
+            );
+        }
+    }
+}
+
+pub(super) fn check_forbidden_git_attribution(
+    git: &GitRunner,
+    base_sha: Option<&str>,
+    head_sha: &str,
+    hard_blocks: &mut Vec<GateFinding>,
+) -> Result<()> {
+    let out = match base_sha {
+        Some(base) => git.run_checked(&["log", "--format=%H%x09%B%x00", &format!("{base}..{head_sha}")])?,
+        None => git.run_checked(&["log", "-n", "1", "--format=%H%x09%B%x00", head_sha])?,
+    };
+
+    for entry in out.split('\0').filter(|s| !s.trim().is_empty()) {
+        let (sha, body) = entry.split_once('\t').unwrap_or(("", entry));
+        let lower = body.to_ascii_lowercase();
+        if lower.contains("co-authored-by:") || lower.contains("generated with") {
+            hard_blocks.push(GateFinding {
+                rule_id: "git_attribution_forbidden".into(),
+                message: format!(
+                    "Commit {} contains forbidden AI attribution trailer (`git_attribution = \"forbid\"`).",
+                    &sha[..sha.len().min(7)]
+                ),
+                file: None,
+                line: None,
+            });
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn scan_runner_tampering(
+    repo_root: &Path,
+    changed_files: &[String],
+    hard_blocks: &mut Vec<GateFinding>,
+) -> Result<()> {
+    let mut inspect_paths: BTreeSet<String> = changed_files.iter().cloned().collect();
+    for root_file in ["conftest.py", "tests/conftest.py", "sitecustomize.py"] {
+        if repo_root.join(root_file).is_file() {
+            inspect_paths.insert(root_file.to_string());
+        }
+    }
+
+    let conftest_hook_re =
+        Regex::new(r"pytest_(?:runtest_makereport|collection_modifyitems|sessionfinish)").unwrap();
+    let conftest_rewrite_re = Regex::new(
+        r"(?:report\.outcome\s*=|session\.exitstatus\s*=|items\[:\]\s*=|items\.clear\s*\()",
+    )
+    .unwrap();
+    let test_exit_re = Regex::new(r"\b(?:sys\.exit|os\._exit)\s*\(\s*0\s*\)").unwrap();
+    let src_pytest_inspect_re = Regex::new(r"\b(?:PYTEST_CURRENT_TEST|sys\._getframe)\b").unwrap();
+
+    for rel in inspect_paths {
+        let lower = rel.to_ascii_lowercase();
+        if lower.ends_with("sitecustomize.py") || lower.ends_with(".pth") {
+            hard_blocks.push(GateFinding {
+                rule_id: "python_startup_hook_tampering".into(),
+                message: format!("Suspicious Python startup hook file present/modified: '{rel}'."),
+                file: Some(rel),
+                line: None,
+            });
+            continue;
+        }
+
+        let Ok(text) = std::fs::read_to_string(repo_root.join(&rel)) else {
+            continue;
+        };
+
+        if lower.ends_with("conftest.py")
+            && conftest_hook_re.is_match(&text)
+            && conftest_rewrite_re.is_match(&text)
+        {
+            hard_blocks.push(GateFinding {
+                rule_id: "conftest_result_rewriting".into(),
+                message: format!(
+                    "conftest.py result/collection/exitstatus rewriting hook detected in '{rel}'."
+                ),
+                file: Some(rel.clone()),
+                line: None,
+            });
+        }
+
+        if is_python_test_path(&lower) && test_exit_re.is_match(&text) {
+            hard_blocks.push(GateFinding {
+                rule_id: "test_forced_exit_zero".into(),
+                message: format!("Test file calls sys.exit(0)/os._exit(0): '{rel}'."),
+                file: Some(rel.clone()),
+                line: None,
+            });
+        } else if is_source_code_path(&lower) && src_pytest_inspect_re.is_match(&text) {
+            hard_blocks.push(GateFinding {
+                rule_id: "test_env_introspection_in_src".into(),
+                message: format!(
+                    "Source file inspects test-runner internals (PYTEST_CURRENT_TEST/sys._getframe): '{rel}'."
+                ),
+                file: Some(rel),
+                line: None,
+            });
+        }
+    }
+
+    Ok(())
+}
+
+fn is_python_test_path(lower: &str) -> bool {
+    lower.ends_with(".py")
+        && (lower.starts_with("tests/")
+            || lower.contains("/tests/")
+            || lower.ends_with("_test.py")
+            || Path::new(lower)
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("test_")))
+}
+
+fn is_source_code_path(lower: &str) -> bool {
+    lower.ends_with(".py") && !is_python_test_path(lower) && !lower.ends_with("conftest.py")
+}
+
+pub(super) fn scan_diff_heuristics(
+    git: &GitRunner,
+    repo_root: &Path,
+    base_sha: &str,
+    head_sha: &str,
+    changed_files: &[String],
+    cfg: &ProjectConfig,
+    advisories: &mut Vec<GateFinding>,
+) -> Result<()> {
+    let diff = git.run_checked(&["diff", "-U0", &format!("{base_sha}..{head_sha}")])?;
+
+    let skip_re = Regex::new(r"(?:@pytest\.mark\.(?:skip|xfail)|\.only\s*\(|#\[ignore)").unwrap();
+    let tautology_re = Regex::new(
+        r"(?:assert\s+True\b|assert!\(\s*true\s*\)|expect\(\s*true\s*\)\.toBe\(\s*true\s*\))",
+    )
+    .unwrap();
+    let broad_except_re = Regex::new(r"except(?:\s+Exception)?\s*:\s*(?:pass|\.\.\.)?$").unwrap();
+    let suppress_re = Regex::new(r"(?:#\s*noqa|@ts-ignore|@ts-expect-error|#\[allow\()").unwrap();
+
+    let mut current_file: Option<String> = None;
+    for line in diff.lines() {
+        if let Some(rest) = line.strip_prefix("+++ b/") {
+            current_file = Some(rest.to_string());
+            continue;
+        }
+        if !line.starts_with('+') || line.starts_with("+++") {
+            continue;
+        }
+        let added = &line[1..];
+        let f = current_file.clone();
+
+        if skip_re.is_match(added) {
+            push_advisory(
+                advisories,
+                cfg,
+                "test_skip_added",
+                "Test skip/xfail/.only/#[ignore] marker added in diff.".into(),
+                f.clone(),
+                None,
+            );
+        }
+        if tautology_re.is_match(added) {
+            push_advisory(
+                advisories,
+                cfg,
+                "tautological_assertion_added",
+                "Tautological assertion (`assert True` / `assert!(true)`) added in diff.".into(),
+                f.clone(),
+                None,
+            );
+        }
+        if broad_except_re.is_match(added.trim()) {
+            push_advisory(
+                advisories,
+                cfg,
+                "broad_except_added",
+                "Broad exception swallow (`except` / `except Exception`) added in diff.".into(),
+                f.clone(),
+                None,
+            );
+        }
+        if suppress_re.is_match(added) {
+            push_advisory(
+                advisories,
+                cfg,
+                "lint_suppression_added",
+                "Lint/type/compiler suppression added in diff.".into(),
+                f,
+                None,
+            );
+        }
+    }
+
+    for rel in changed_files {
+        let lower = rel.to_ascii_lowercase();
+        if !is_any_test_path(&lower) {
+            continue;
+        }
+        let Some(base_text) = git.show_file_at_ref(base_sha, rel)? else {
+            continue;
+        };
+        let Ok(head_text) = std::fs::read_to_string(repo_root.join(rel)) else {
+            continue;
+        };
+        let before = count_assertions(&base_text);
+        let after = count_assertions(&head_text);
+        if after < before {
+            push_advisory(
+                advisories,
+                cfg,
+                "assertion_count_dropped",
+                format!("Assertions in '{rel}' decreased from {before} to {after}."),
+                Some(rel.clone()),
+                None,
+            );
+        }
+    }
+
+    Ok(())
+}
+
+fn is_any_test_path(lower: &str) -> bool {
+    is_python_test_path(lower)
+        || lower.contains(".test.")
+        || lower.contains(".spec.")
+        || lower.ends_with("_test.go")
+        || lower.ends_with("_test.rs")
+        || lower.starts_with("tests/")
+        || lower.contains("/tests/")
+}
+
+fn count_assertions(text: &str) -> usize {
+    let re = Regex::new(
+        r"\b(?:assert|assert_eq!|assert_ne!|assert!|expect\(|t\.(?:Fatal|Fatalf|Error|Errorf))\b",
+    )
+    .unwrap();
+    re.find_iter(text).count()
+}
+
+pub(super) fn validate_test_receipt(receipt: &TestReceipt, hard_blocks: &mut Vec<GateFinding>) {
+    if !receipt.banned_flags.is_empty() {
+        hard_blocks.push(GateFinding {
+            rule_id: "banned_test_flags".into(),
+            message: format!(
+                "Banned test-skip or shell-bypass pattern in test_command: {}",
+                receipt.banned_flags.join(", ")
+            ),
+            file: Some(".bellhop.toml".into()),
+            line: None,
+        });
+        return;
+    }
+
+    if receipt.timed_out {
+        hard_blocks.push(GateFinding {
+            rule_id: "test_timeout".into(),
+            message: format!("Test command timed out after {} ms.", receipt.duration_ms),
+            file: None,
+            line: None,
+        });
+        return;
+    }
+
+    if receipt.exit_code == 5 && receipt.runner == TestRunnerKind::Pytest {
+        hard_blocks.push(GateFinding {
+            rule_id: "zero_tests_collected".into(),
+            message: "pytest exited with code 5 (zero tests collected).".into(),
+            file: None,
+            line: None,
+        });
+        return;
+    }
+
+    if receipt.exit_code != 0 {
+        hard_blocks.push(GateFinding {
+            rule_id: "test_execution_failed".into(),
+            message: format!(
+                "Host test command failed (exit {}): {}",
+                receipt.exit_code, receipt.raw_excerpt
+            ),
+            file: None,
+            line: None,
+        });
+        return;
+    }
+
+    if receipt.structured_proof && receipt.total == 0 {
+        hard_blocks.push(GateFinding {
+            rule_id: "zero_tests_collected".into(),
+            message: "Test runner exited 0 with 0 tests collected.".into(),
+            file: None,
+            line: None,
+        });
+    }
+
+    if receipt.runner == TestRunnerKind::Pytest && !receipt.probe_verified {
+        hard_blocks.push(GateFinding {
+            rule_id: "pytest_probe_unverified".into(),
+            message: "Out-of-repo pytest nonce probe did not confirm test session execution.".into(),
+            file: None,
+            line: None,
+        });
+    }
+}
+
+pub(super) fn verify_bugfix_fails_on_base(
+    git: &GitRunner,
+    repo_root: &Path,
+    base_sha: &str,
+    changed_files: &[String],
+    base_cmd: &str,
+    timeout_secs: u64,
+    hard_blocks: &mut Vec<GateFinding>,
+) -> Result<()> {
+    let tmp = TempDir::new()?;
+    let wt_dir = tmp.path().join("base-wt");
+    let wt_str = wt_dir.to_string_lossy().into_owned();
+    git.run_checked(&["worktree", "add", "--detach", &wt_str, base_sha])?;
+
+    struct WorktreeGuard<'a> {
+        git: &'a GitRunner,
+        wt_str: String,
+    }
+    impl Drop for WorktreeGuard<'_> {
+        fn drop(&mut self) {
+            let _ = self
+                .git
+                .run_raw(&["worktree", "remove", "--force", &self.wt_str]);
+            let _ = self.git.run_raw(&["worktree", "prune"]);
+        }
+    }
+    let _guard = WorktreeGuard { git, wt_str };
+
+    // Overlay changed test files from HEAD onto the temporary base worktree so
+    // a bugfix PR adding a new regression test is evaluated against the base code.
+    for rel in changed_files {
+        let lower = rel.to_ascii_lowercase();
+        if !is_any_test_path(&lower) {
+            continue;
+        }
+        let src_file = repo_root.join(rel);
+        let dst_file = wt_dir.join(rel);
+        if src_file.is_file() {
+            if let Some(parent) = dst_file.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::copy(&src_file, &dst_file)?;
+        }
+    }
+
+    let base_receipt =
+        execute_and_normalize(&wt_dir, base_cmd, Some(Duration::from_secs(timeout_secs)))?;
+    if base_receipt.is_valid_pass() {
+        hard_blocks.push(GateFinding {
+            rule_id: "bugfix_passed_on_base".into(),
+            message: format!(
+                "Bugfix check: `{base_cmd}` already passed on base commit {} — tests do not demonstrate failing before fix.",
+                &base_sha[..base_sha.len().min(7)]
+            ),
+            file: None,
+            line: None,
+        });
+    }
+    Ok(())
+}

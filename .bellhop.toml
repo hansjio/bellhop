@@ -1,0 +1,31 @@
+schema_version = 1
+test_command = "cargo test --workspace"
+base_test_command = ""
+worktree_root = ".bellhop/worktrees"
+branch_prefix = "bellhop/"
+respect_agents_md = true
+respect_skill_md = true
+git_attribution = "off"
+protected_paths = [
+    "AGENTS.md",
+    "CLAUDE.md",
+    "GEMINI.md",
+    "SKILL.md",
+    ".bellhop.toml",
+    ".agents/**",
+    ".claude/**",
+    ".codex/**",
+    ".cursor/**",
+    ".gitignore",
+    "Cargo.toml",
+    "Cargo.lock",
+    "pyproject.toml",
+    "package.json",
+    "package-lock.json",
+    "go.mod",
+    ".env",
+    ".env.*",
+    "*.db",
+    "*.sqlite",
+]
+muted_advisories = []
