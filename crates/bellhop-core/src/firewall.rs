@@ -205,18 +205,30 @@ pub fn classify_worker_outcome(
 ) -> WorkerSignal {
     let combined = format!("{stdout}\n{stderr}");
     let lower = combined.to_ascii_lowercase();
+    let trimmed = stdout.trim();
 
-    // Detect `claude -p` exit 0 with `is_error: true` or overage rejection (`#38673`).
-    if kind == ProviderKind::Claude
-        && let Ok(val) = serde_json::from_str::<serde_json::Value>(stdout.trim())
-        && val.get("is_error").and_then(|v| v.as_bool()) == Some(true)
-    {
-        let msg = val
-            .get("result")
-            .and_then(|v| v.as_str())
-            .unwrap_or("Claude returned is_error=true")
-            .to_string();
-        return classify_error_text(msg);
+    if matches!(kind, ProviderKind::Claude | ProviderKind::Agy) {
+        if exit_code == 0 && trimmed.is_empty() {
+            return WorkerSignal::ExecutionError {
+                detail: format!("{kind:?} returned empty stdout on exit 0."),
+            };
+        }
+        match serde_json::from_str::<serde_json::Value>(trimmed) {
+            Ok(val) => {
+                if let Some(msg) = extract_json_worker_error(kind, &val) {
+                    return classify_error_text(msg);
+                }
+            }
+            Err(_) if exit_code == 0 => {
+                return WorkerSignal::ExecutionError {
+                    detail: format!(
+                        "{kind:?} returned invalid JSON on exit 0: {}",
+                        first_non_empty_line(&combined)
+                    ),
+                };
+            }
+            Err(_) => {}
+        }
     }
 
     if exit_code == 0 {
@@ -258,6 +270,42 @@ fn classify_error_text(detail: String) -> WorkerSignal {
         return WorkerSignal::ProviderRefusal { detail };
     }
     WorkerSignal::ExecutionError { detail }
+}
+
+fn extract_json_worker_error(kind: ProviderKind, val: &serde_json::Value) -> Option<String> {
+    let is_error_flag = val.get("is_error").and_then(|v| v.as_bool()) == Some(true);
+    let is_claude_error_type = kind == ProviderKind::Claude
+        && val
+            .get("type")
+            .and_then(|v| v.as_str())
+            .is_some_and(|t| t.eq_ignore_ascii_case("error"));
+    let agy_bad_status = kind == ProviderKind::Agy
+        && val
+            .get("status")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| s.eq_ignore_ascii_case("ERROR") || s.eq_ignore_ascii_case("INVALID"));
+    let has_non_null_error = kind == ProviderKind::Agy
+        && val.get("error").is_some_and(|e| !e.is_null());
+
+    if !(is_error_flag || is_claude_error_type || agy_bad_status || has_non_null_error) {
+        return None;
+    }
+
+    let detail = val
+        .get("result")
+        .and_then(|v| v.as_str())
+        .or_else(|| val.get("message").and_then(|v| v.as_str()))
+        .or_else(|| val.get("error").and_then(|v| v.as_str()))
+        .or_else(|| {
+            val.get("error")
+                .and_then(|e| e.get("message"))
+                .and_then(|v| v.as_str())
+        })
+        .or_else(|| val.get("status").and_then(|v| v.as_str()))
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("worker returned JSON error")
+        .to_string();
+    Some(detail)
 }
 
 fn first_non_empty_line(text: &str) -> String {
@@ -348,6 +396,32 @@ mod tests {
                 ""
             ),
             WorkerSignal::ProviderRefusal { .. }
+        ));
+        assert!(matches!(
+            classify_worker_outcome(ProviderKind::Claude, 0, "", ""),
+            WorkerSignal::ExecutionError { .. }
+        ));
+        assert!(matches!(
+            classify_worker_outcome(ProviderKind::Claude, 0, "not-json", ""),
+            WorkerSignal::ExecutionError { .. }
+        ));
+        assert!(matches!(
+            classify_worker_outcome(
+                ProviderKind::Agy,
+                0,
+                r#"{"status":"ERROR","message":"Usage limit exceeded"}"#,
+                ""
+            ),
+            WorkerSignal::UsageLimitExceeded { .. }
+        ));
+        assert!(matches!(
+            classify_worker_outcome(
+                ProviderKind::Agy,
+                0,
+                r#"{"status":"INVALID","error":"Bad prompt"}"#,
+                ""
+            ),
+            WorkerSignal::ExecutionError { .. }
         ));
     }
 }

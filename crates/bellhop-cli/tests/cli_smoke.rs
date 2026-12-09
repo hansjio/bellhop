@@ -61,6 +61,45 @@ fn cli_init_and_trust_roundtrip() {
 }
 
 #[test]
+fn cli_init_warns_unless_bellhop_dir_is_gitignored() {
+    let repo = TempDir::new().unwrap();
+    assert!(
+        Command::new("git")
+            .args(["init", "-b", "main"])
+            .current_dir(repo.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    std::fs::write(repo.path().join("Cargo.toml"), "[package]\nname='demo'\n").unwrap();
+
+    let warn_out = Command::new(bellhop_bin())
+        .arg("init")
+        .arg(repo.path())
+        .output()
+        .unwrap();
+    assert!(warn_out.status.success());
+    let warn_stdout = String::from_utf8_lossy(&warn_out.stdout);
+    assert!(
+        warn_stdout.contains(".bellhop/ is not ignored by Git"),
+        "expected gitignore warning, got: {warn_stdout}"
+    );
+
+    std::fs::write(repo.path().join(".gitignore"), ".bellhop/\n").unwrap();
+    let clean_out = Command::new(bellhop_bin())
+        .arg("init")
+        .arg(repo.path())
+        .output()
+        .unwrap();
+    assert!(clean_out.status.success());
+    let clean_stdout = String::from_utf8_lossy(&clean_out.stdout);
+    assert!(
+        !clean_stdout.contains(".bellhop/ is not ignored by Git"),
+        "unexpected gitignore warning once ignored: {clean_stdout}"
+    );
+}
+
+#[test]
 fn cli_preflight_verify_handoff_digest_claims_and_selftest() {
     let repo = TempDir::new().unwrap();
     let store_dir = TempDir::new().unwrap();
@@ -169,8 +208,25 @@ fn cli_preflight_verify_handoff_digest_claims_and_selftest() {
         .output()
         .unwrap();
     assert!(v_out.status.success(), "verify failed: {:?}", v_out);
+    assert!(
+        !String::from_utf8_lossy(&v_out.stderr).contains("Running git --version..."),
+        "--json mode should stay silent on stderr"
+    );
     let v_json: serde_json::Value = serde_json::from_slice(&v_out.stdout).unwrap();
     assert_eq!(v_json["status"], "PASSED");
+
+    let v_human = Command::new(bellhop_bin())
+        .arg("verify")
+        .arg(repo.path())
+        .env("BELLHOP_APPROVALS_PATH", &approvals_path)
+        .output()
+        .unwrap();
+    assert!(v_human.status.success(), "human verify failed: {:?}", v_human);
+    assert!(
+        String::from_utf8_lossy(&v_human.stderr).contains("Running git --version..."),
+        "expected progress message on stderr, got: {}",
+        String::from_utf8_lossy(&v_human.stderr)
+    );
 
     // 3. Handoff + Digest + CheckClaims
     let h_out = Command::new(bellhop_bin())

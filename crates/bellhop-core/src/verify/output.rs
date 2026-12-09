@@ -32,6 +32,18 @@ pub(super) fn build_human_review_focus(
         ));
     }
 
+    let math_eval: Vec<&String> = changed_files
+        .iter()
+        .filter(|f| is_math_ml_eval_path(f))
+        .collect();
+    if !math_eval.is_empty() {
+        let preview: Vec<&str> = math_eval.iter().take(3).map(|s| s.as_str()).collect();
+        focus.push(format!(
+            "Math/ML/eval surface touched ({}) — verify formulas, bounds, data splits, and scoring logic manually.",
+            preview.join(", ")
+        ));
+    }
+
     if advisories
         .iter()
         .any(|a| a.rule_id == "assertion_count_dropped")
@@ -161,4 +173,56 @@ fn sarif_result(f: &GateFinding, level: &str) -> serde_json::Value {
             }
         }]
     })
+}
+
+fn is_math_ml_eval_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower
+        .split(['/', '\\', '_', '-', '.'])
+        .any(|tok| {
+            matches!(
+                tok,
+                "math"
+                    | "ml"
+                    | "eval"
+                    | "evals"
+                    | "score"
+                    | "scoring"
+                    | "metric"
+                    | "metrics"
+                    | "loss"
+                    | "reward"
+                    | "train"
+                    | "infer"
+                    | "inference"
+            )
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn human_review_focus_flags_math_ml_eval_without_toml_false_positives() {
+        let focus = build_human_review_focus(
+            &[
+                "Cargo.toml".into(),
+                "src/ml_scoring.py".into(),
+                "eval/metrics.rs".into(),
+            ],
+            &[],
+        );
+        assert_eq!(focus.len(), 1);
+        assert!(focus[0].contains("Math/ML/eval surface touched"));
+        assert!(focus[0].contains("src/ml_scoring.py"));
+        assert!(!focus[0].contains("Cargo.toml"));
+
+        let toml_only = build_human_review_focus(&["Cargo.toml".into(), "config.yaml".into()], &[]);
+        assert!(
+            toml_only
+                .iter()
+                .all(|item| !item.contains("Math/ML/eval surface touched"))
+        );
+    }
 }

@@ -51,6 +51,7 @@ pub fn build_isolated_cli_argv(
             argv.push(mcp_empty.to_string_lossy().into_owned());
             argv.push("--output-format".into());
             argv.push("json".into());
+            argv.push("--no-session-persistence".into());
             match req.scope {
                 WorkerScope::ReadOnly => {
                     argv.push("--permission-mode".into());
@@ -107,6 +108,8 @@ pub fn build_isolated_cli_argv(
             argv.push("--disable-slash-commands".into());
             argv.push("--output-format".into());
             argv.push("json".into());
+            argv.push("--print-timeout".into());
+            argv.push(format!("{}s", req.timeout_secs.max(1)));
             argv.push("--settings".into());
             argv.push(settings_path.to_string_lossy().into_owned());
             argv.push("--mode".into());
@@ -166,8 +169,10 @@ mod tests {
 
         for (kind, expected_flag) in [
             (ProviderKind::Claude, "--strict-mcp-config"),
+            (ProviderKind::Claude, "--no-session-persistence"),
             (ProviderKind::Codex, "--ignore-user-config"),
             (ProviderKind::Agy, "--disable-slash-commands"),
+            (ProviderKind::Agy, "--print-timeout"),
             (ProviderKind::Gemini, "--allowed-mcp-server-names=none"),
         ] {
             let entry = ProviderEntry {
