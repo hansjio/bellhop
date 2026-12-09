@@ -293,6 +293,7 @@ pub fn cmd_delegate(
         if !res.output.trim().is_empty() {
             anstream::println!("\n{}", res.output.trim());
         }
+        crate::ring_tty_chime(json);
     }
 
     Ok(if res.exit_code == 0 && !res.timed_out {
@@ -330,6 +331,7 @@ pub fn cmd_review(
             );
             anstream::println!("  verify status: {:?}", bundle.host_verify_status);
             anstream::println!("  risk surfaces: {:?}", bundle.touched_risk_surfaces);
+            crate::print_human_review_focus(&bundle.human_review_focus);
             anstream::println!("\n{}", bundle.prompt);
         }
         return Ok(ExitCode::SUCCESS);
@@ -358,6 +360,8 @@ pub fn cmd_review(
         if !res.raw_output.trim().is_empty() {
             anstream::println!("\n{}", res.raw_output.trim());
         }
+        crate::print_human_review_focus(&res.bundle.human_review_focus);
+        crate::ring_tty_chime(json);
     }
 
     Ok(match res.verdict {

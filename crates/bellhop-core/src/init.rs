@@ -7,6 +7,7 @@ use serde::Serialize;
 use crate::config::{
     ProjectConfig, RepoInstructions, discover_repo_instructions, infer_test_command,
 };
+use crate::git::GitRunner;
 use crate::{BellhopError, Result};
 
 /// Summary returned by [`init_repo`].
@@ -17,6 +18,7 @@ pub struct InitReport {
     pub created: bool,
     pub kept_existing: bool,
     pub inferred_test_command: String,
+    pub bellhop_dir_ignored: bool,
     pub instructions: RepoInstructions,
 }
 
@@ -35,6 +37,7 @@ pub fn init_repo(
     }
     let root = dunce::canonicalize(repo_path)?;
     let instructions = discover_repo_instructions(&root);
+    let bellhop_dir_ignored = is_bellhop_dir_ignored(&root);
     let cfg_path = root.join(".bellhop.toml");
     let inferred = match test_command_override {
         Some(cmd) => cmd.trim().to_string(),
@@ -48,6 +51,7 @@ pub fn init_repo(
             created: false,
             kept_existing: true,
             inferred_test_command: inferred,
+            bellhop_dir_ignored,
             instructions,
         });
     }
@@ -64,7 +68,27 @@ pub fn init_repo(
         created: true,
         kept_existing: false,
         inferred_test_command: inferred,
+        bellhop_dir_ignored,
         instructions,
+    })
+}
+
+fn is_bellhop_dir_ignored(root: &Path) -> bool {
+    if let Ok(git) = GitRunner::discover(root) {
+        return git
+            .run_raw(&["check-ignore", "-q", ".bellhop/HANDOFF.md"])
+            .is_ok_and(|out| out.status_code == 0);
+    }
+
+    let Ok(gitignore) = std::fs::read_to_string(root.join(".gitignore")) else {
+        return false;
+    };
+    gitignore.lines().any(|line| {
+        let trimmed = line.trim();
+        matches!(
+            trimmed,
+            ".bellhop" | ".bellhop/" | "/.bellhop" | "/.bellhop/" | ".bellhop/*" | ".bellhop/**"
+        )
     })
 }
 
@@ -105,5 +129,16 @@ mod tests {
                 .test_command,
             "custom"
         );
+    }
+
+    #[test]
+    fn init_detects_whether_bellhop_dir_is_gitignored() {
+        let dir = TempDir::new().unwrap();
+        let before = init_repo(dir.path(), Some("cargo test"), false).unwrap();
+        assert!(!before.bellhop_dir_ignored);
+
+        std::fs::write(dir.path().join(".gitignore"), "target/\n.bellhop/\n").unwrap();
+        let after = init_repo(dir.path(), Some("cargo test"), false).unwrap();
+        assert!(after.bellhop_dir_ignored);
     }
 }

@@ -62,6 +62,7 @@ pub struct VerifyOptions {
     pub unverified_reason: Option<String>,
     pub is_human_tty: bool,
     pub prompt_trust_if_interactive: bool,
+    pub show_progress: bool,
     pub timeout_secs: u64,
     pub approvals_path: Option<PathBuf>,
     pub sarif_out: Option<PathBuf>,
@@ -81,6 +82,7 @@ impl Default for VerifyOptions {
             unverified_reason: None,
             is_human_tty: false,
             prompt_trust_if_interactive: false,
+            show_progress: false,
             timeout_secs: 300,
             approvals_path: None,
             sarif_out: None,
@@ -409,6 +411,10 @@ fn execute_trusted_tests(
         }
     }
 
+    if opts.show_progress {
+        eprintln!("Running {test_cmd}...");
+        let _ = std::io::stderr().flush();
+    }
     let receipt = execute_and_normalize(
         repo_root,
         test_cmd,
@@ -417,6 +423,10 @@ fn execute_trusted_tests(
     checks::validate_test_receipt(&receipt, hard_blocks);
 
     if opts.strict_flaky && receipt.is_valid_pass() {
+        if opts.show_progress {
+            eprintln!("Running {test_cmd} (flaky re-check)...");
+            let _ = std::io::stderr().flush();
+        }
         let second = execute_and_normalize(
             repo_root,
             test_cmd,

@@ -310,6 +310,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 unverified_reason: if unverified { reason } else { None },
                 is_human_tty,
                 prompt_trust_if_interactive: is_human_tty && !json,
+                show_progress: !json,
                 timeout_secs: timeout,
                 approvals_path: None,
                 sarif_out: sarif,
@@ -320,6 +321,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 println!("{}", serde_json::to_string_pretty(&report).unwrap());
             } else {
                 print_verify_report(&report);
+                ring_tty_chime(json);
             }
             Ok(ExitCode::from(report.exit_code()))
         }
@@ -342,6 +344,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     &repo,
                     &VerifyOptions {
                         allow_dirty,
+                        show_progress: !json,
                         ..VerifyOptions::default()
                     },
                 )?)
@@ -491,6 +494,11 @@ fn cmd_init(
                 report.instructions.skill_md.join(", ")
             );
         }
+    }
+    if !json && !report.bellhop_dir_ignored {
+        anstream::println!(
+            "  warning: .bellhop/ is not ignored by Git — add `.bellhop/` to .gitignore so session handoffs and scratch files stay untracked."
+        );
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -669,18 +677,30 @@ fn print_verify_report(report: &VerifyReport) {
         }
     }
 
-    if !report.human_review_focus.is_empty() {
-        anstream::println!("\nHuman Review Focus:");
-        for item in &report.human_review_focus {
-            anstream::println!("  - {item}");
-        }
-    }
+    print_human_review_focus(&report.human_review_focus);
 
     if report.status != VerifyStatus::Blocked {
         anstream::println!("\nNot checked:");
         for item in &report.not_checked {
             anstream::println!("  - {item}");
         }
+    }
+}
+
+pub(crate) fn print_human_review_focus(items: &[String]) {
+    if !items.is_empty() {
+        anstream::println!("\nHuman Review Focus:");
+        for item in items {
+            anstream::println!("  - {item}");
+        }
+    }
+}
+
+pub(crate) fn ring_tty_chime(json: bool) {
+    if !json && std::io::stdout().is_terminal() && std::io::stderr().is_terminal() {
+        use std::io::Write;
+        let _ = std::io::stderr().write_all(b"\x07");
+        let _ = std::io::stderr().flush();
     }
 }
 

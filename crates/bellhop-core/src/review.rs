@@ -29,6 +29,7 @@ pub struct BlindReviewBundle {
     pub host_verify_headline: String,
     pub host_verify_status: VerifyStatus,
     pub touched_risk_surfaces: Vec<String>,
+    pub human_review_focus: Vec<String>,
     pub stripped_diff: String,
     pub prompt: String,
 }
@@ -135,6 +136,7 @@ pub fn build_blind_review_bundle(
         host_verify_headline: verify_rep.headline,
         host_verify_status: verify_rep.status,
         touched_risk_surfaces,
+        human_review_focus: verify_rep.human_review_focus,
         stripped_diff,
         prompt,
     })
@@ -251,7 +253,11 @@ pub fn run_blind_review(
         timeout_secs,
     };
     let res = run_provider(reviewer_name, reviewer_entry, &req, repo_path)?;
-    let verdict = parse_blind_verdict(res.exit_code, &res.output);
+    let verdict = if res.signal == "success" {
+        parse_blind_verdict(res.exit_code, &res.output)
+    } else {
+        BlindVerdict::ReviewerError
+    };
 
     Ok(BlindReviewResult {
         reviewer_name: reviewer_name.to_string(),
