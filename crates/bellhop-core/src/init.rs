@@ -17,6 +17,7 @@ pub struct InitReport {
     pub config_path: PathBuf,
     pub created: bool,
     pub kept_existing: bool,
+    pub is_git_repo: bool,
     pub inferred_test_command: String,
     pub bellhop_dir_ignored: bool,
     pub instructions: RepoInstructions,
@@ -36,6 +37,7 @@ pub fn init_repo(
         )));
     }
     let root = dunce::canonicalize(repo_path)?;
+    let is_git_repo = GitRunner::discover(&root).is_ok();
     let instructions = discover_repo_instructions(&root);
     let bellhop_dir_ignored = is_bellhop_dir_ignored(&root);
     let cfg_path = root.join(".bellhop.toml");
@@ -50,6 +52,7 @@ pub fn init_repo(
             config_path: cfg_path,
             created: false,
             kept_existing: true,
+            is_git_repo,
             inferred_test_command: inferred,
             bellhop_dir_ignored,
             instructions,
@@ -67,6 +70,7 @@ pub fn init_repo(
         config_path: cfg_path,
         created: true,
         kept_existing: false,
+        is_git_repo,
         inferred_test_command: inferred,
         bellhop_dir_ignored,
         instructions,

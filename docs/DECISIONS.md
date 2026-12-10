@@ -93,8 +93,8 @@
 2. **Active Milestone (`v0.3.0` Phases 3A–3D):**
    - **Phase 3A (Implemented):** Single compiled native Rust hook dispatcher (`bellhop-ai hook <claude|codex|agy> <event>`) + `bellhop-ai install-hooks` with `.bellhop/worker.lock` recursion blocking, bounded `Stop` loop guard, and `#17`/`#20` secret-glob/`PreCompact`/`SessionStart` fixes.
    - **Phase 3B (Implemented):** Ultra-thin 3-tool `stdio` MCP (`rmcp v3.12+`, `default-features = false`), explicit `(model, effort)` isolation, `verify --clean` (`#15`, `#19`), `<= 2 KB` cross-family `advise` (`#21`), and `W01`–`W07` waste warnings.
-   - **Phase 3C (Implemented — PR #24):** Trust-safe `.bellhop.toml` `[roles]` + `.bellhop/local.toml` stealth overlay, managed-copy Loadout Manager (`bellhop-ai loadout`), and dated `perks.toml` advisor (`bellhop-ai perks`).
-   - **Phase 3D (Next):** 0-token 3,500-commit FPR certification, 4-arm `Harbor`/`ImpossibleBench`/`SWE-Refactor` paired ablations, local `history.jsonl` scoreboard, and scrubbed `feedback`.
+   - **Phase 3C (Shipped on `main` — PR #24):** Trust-safe `.bellhop.toml` `[roles]` + `.bellhop/local.toml` stealth overlay, managed-copy Loadout Manager (`bellhop-ai loadout`), and dated `perks.toml` advisor (`bellhop-ai perks`).
+   - **Phase 3D (Implemented — pending 3-OS CI & live external corpus run):** Local `0600` `history.jsonl` + `stats` + scrubbed `feedback`, 0-token `fpr-check` Clopper-Pearson replay engine, `eval/` Python 3.12+ paired-ablation & FPR corpus harness, and `#22` no-git/beginner UX polish.
 3. **Deferred to `v1.0` / `v2.0`:**
    - Native Desktop App in pure Rust (`GPUI 0.3.0` + `gpui-kit` primary target, `Iced 0.14+` fallback) once `v0.3` schemas stabilize.
    - Offline classical ML routing / Tier-2 risk-ranking calibration strictly after deterministic rules and real `Harbor` logs exist.

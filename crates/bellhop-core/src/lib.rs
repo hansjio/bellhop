@@ -15,6 +15,7 @@ pub mod preflight;
 pub mod process;
 pub mod providers;
 pub mod review;
+pub mod scoreboard;
 pub mod test_normalizer;
 pub mod trust;
 pub mod unicode;

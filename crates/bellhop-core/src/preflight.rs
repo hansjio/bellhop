@@ -67,9 +67,20 @@ pub fn run_preflight(
     prompt: Option<&str>,
     write_spec: bool,
 ) -> Result<PreflightReport> {
-    let git = GitRunner::discover(repo_path)?;
-    let repo_root = git.repo_root().to_path_buf();
-    let head_sha = git.head_sha()?;
+    let git = GitRunner::discover(repo_path).ok();
+    let repo_root = match &git {
+        Some(g) => g.repo_root().to_path_buf(),
+        None => dunce::canonicalize(repo_path).map_err(|e| {
+            BellhopError::Config(format!(
+                "Project directory does not exist '{}': {e}",
+                repo_path.display()
+            ))
+        })?,
+    };
+    let head_sha = match &git {
+        Some(g) => g.head_sha()?,
+        None => "no-git".to_string(),
+    };
     let cfg = ProjectConfig::load_from_repo(&repo_root)?.config;
     let effective_test_cmd = if cfg.test_command.trim().is_empty() {
         infer_test_command(&repo_root)
@@ -77,7 +88,8 @@ pub fn run_preflight(
         cfg.test_command.trim().to_string()
     };
 
-    let starter_prompts = suggest_starter_prompts_with_git(&git, &repo_root, &effective_test_cmd)?;
+    let starter_prompts =
+        suggest_starter_prompts_with_git(git.as_ref(), &repo_root, &effective_test_cmd)?;
 
     let raw_prompt = prompt.unwrap_or("").trim();
     if raw_prompt.is_empty() {
@@ -133,30 +145,45 @@ pub fn run_preflight(
 
 /// Generate 2-3 copy-pasteable starter prompts grounded exclusively in real repo state.
 pub fn suggest_starter_prompts(repo_path: &Path) -> Result<Vec<StarterPrompt>> {
-    let git = GitRunner::discover(repo_path)?;
-    let repo_root = git.repo_root().to_path_buf();
+    let git = GitRunner::discover(repo_path).ok();
+    let repo_root = match &git {
+        Some(g) => g.repo_root().to_path_buf(),
+        None => dunce::canonicalize(repo_path)?,
+    };
     let cfg = ProjectConfig::load_from_repo(&repo_root)?.config;
     let effective_test_cmd = if cfg.test_command.trim().is_empty() {
         infer_test_command(&repo_root)
     } else {
         cfg.test_command.trim().to_string()
     };
-    suggest_starter_prompts_with_git(&git, &repo_root, &effective_test_cmd)
+    suggest_starter_prompts_with_git(git.as_ref(), &repo_root, &effective_test_cmd)
 }
 
 fn suggest_starter_prompts_with_git(
-    git: &GitRunner,
+    git: Option<&GitRunner>,
     repo_root: &Path,
     test_command: &str,
 ) -> Result<Vec<StarterPrompt>> {
     let mut prompts = Vec::new();
     let instructions = discover_repo_instructions(repo_root);
-    let dirty = git.status_porcelain_v2_z()?;
-    let dirty_real: Vec<String> = dirty
-        .into_iter()
-        .map(|e| e.path)
-        .filter(|p| !p.starts_with(".bellhop/") && !p.starts_with(".tmp/") && !p.starts_with("target/"))
-        .collect();
+    let dirty_real: Vec<String> = match git {
+        Some(g) => g
+            .status_porcelain_v2_z()?
+            .into_iter()
+            .map(|e| e.path)
+            .filter(|p| {
+                !p.starts_with(".bellhop/") && !p.starts_with(".tmp/") && !p.starts_with("target/")
+            })
+            .collect(),
+        None => {
+            prompts.push(StarterPrompt {
+                title: "Initialize Git undo net first".to_string(),
+                prompt: "This folder is not a Git repository yet. Run `git init` so you have an undo net and Bellhop can verify diffs and create <2 KB handoffs.".to_string(),
+                grounded_in: vec!["no .git folder".to_string()],
+            });
+            Vec::new()
+        }
+    };
 
     // 1. Resume from `.bellhop/HANDOFF.md` if present
     let handoff_rel = ".bellhop/HANDOFF.md";

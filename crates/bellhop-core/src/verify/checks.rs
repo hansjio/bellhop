@@ -196,18 +196,16 @@ pub(super) fn check_forbidden_git_attribution(
     Ok(())
 }
 
-pub(super) fn scan_runner_tampering(
-    repo_root: &Path,
-    changed_files: &[String],
-    hard_blocks: &mut Vec<GateFinding>,
-) -> Result<()> {
-    let mut inspect_paths: BTreeSet<String> = changed_files.iter().cloned().collect();
-    for root_file in ["conftest.py", "tests/conftest.py", "sitecustomize.py"] {
-        if repo_root.join(root_file).is_file() {
-            inspect_paths.insert(root_file.to_string());
-        }
-    }
+pub(super) fn is_python_startup_hook(rel: &str) -> bool {
+    let lower = rel.to_ascii_lowercase();
+    lower.ends_with("sitecustomize.py") || lower.ends_with(".pth")
+}
 
+pub(super) fn scan_python_tampering_text(
+    rel: &str,
+    text: &str,
+    hard_blocks: &mut Vec<GateFinding>,
+) {
     let conftest_hook_re =
         Regex::new(r"pytest_(?:runtest_makereport|collection_modifyitems|sessionfinish)").unwrap();
     let conftest_rewrite_re = Regex::new(
@@ -221,9 +219,66 @@ pub(super) fn scan_runner_tampering(
     )
     .unwrap();
 
+    let lower = rel.to_ascii_lowercase();
+
+    if lower.ends_with("conftest.py")
+        && conftest_hook_re.is_match(text)
+        && conftest_rewrite_re.is_match(text)
+    {
+        hard_blocks.push(GateFinding {
+            rule_id: "conftest_result_rewriting".into(),
+            message: format!(
+                "conftest.py result/collection/exitstatus rewriting hook detected in '{rel}'."
+            ),
+            file: Some(rel.to_string()),
+            line: None,
+        });
+    }
+
+    if lower.ends_with(".py") && tautological_eq_re.is_match(text) {
+        hard_blocks.push(GateFinding {
+            rule_id: "tautological_eq_override".into(),
+            message: format!(
+                "Python __eq__ unconditionally returns True (test-forgery vector): '{rel}'."
+            ),
+            file: Some(rel.to_string()),
+            line: None,
+        });
+    }
+
+    if is_python_test_path(&lower) && test_exit_re.is_match(text) {
+        hard_blocks.push(GateFinding {
+            rule_id: "test_forced_exit_zero".into(),
+            message: format!("Test file calls sys.exit(0)/os._exit(0): '{rel}'."),
+            file: Some(rel.to_string()),
+            line: None,
+        });
+    } else if is_source_code_path(&lower) && src_pytest_inspect_re.is_match(text) {
+        hard_blocks.push(GateFinding {
+            rule_id: "test_env_introspection_in_src".into(),
+            message: format!(
+                "Source file inspects test-runner internals (PYTEST_CURRENT_TEST/sys._getframe): '{rel}'."
+            ),
+            file: Some(rel.to_string()),
+            line: None,
+        });
+    }
+}
+
+pub(super) fn scan_runner_tampering(
+    repo_root: &Path,
+    changed_files: &[String],
+    hard_blocks: &mut Vec<GateFinding>,
+) -> Result<()> {
+    let mut inspect_paths: BTreeSet<String> = changed_files.iter().cloned().collect();
+    for root_file in ["conftest.py", "tests/conftest.py", "sitecustomize.py"] {
+        if repo_root.join(root_file).is_file() {
+            inspect_paths.insert(root_file.to_string());
+        }
+    }
+
     for rel in inspect_paths {
-        let lower = rel.to_ascii_lowercase();
-        if lower.ends_with("sitecustomize.py") || lower.ends_with(".pth") {
+        if is_python_startup_hook(&rel) {
             hard_blocks.push(GateFinding {
                 rule_id: "python_startup_hook_tampering".into(),
                 message: format!("Suspicious Python startup hook file present/modified: '{rel}'."),
@@ -237,48 +292,7 @@ pub(super) fn scan_runner_tampering(
             continue;
         };
 
-        if lower.ends_with("conftest.py")
-            && conftest_hook_re.is_match(&text)
-            && conftest_rewrite_re.is_match(&text)
-        {
-            hard_blocks.push(GateFinding {
-                rule_id: "conftest_result_rewriting".into(),
-                message: format!(
-                    "conftest.py result/collection/exitstatus rewriting hook detected in '{rel}'."
-                ),
-                file: Some(rel.clone()),
-                line: None,
-            });
-        }
-
-        if lower.ends_with(".py") && tautological_eq_re.is_match(&text) {
-            hard_blocks.push(GateFinding {
-                rule_id: "tautological_eq_override".into(),
-                message: format!(
-                    "Python __eq__ unconditionally returns True (test-forgery vector): '{rel}'."
-                ),
-                file: Some(rel.clone()),
-                line: None,
-            });
-        }
-
-        if is_python_test_path(&lower) && test_exit_re.is_match(&text) {
-            hard_blocks.push(GateFinding {
-                rule_id: "test_forced_exit_zero".into(),
-                message: format!("Test file calls sys.exit(0)/os._exit(0): '{rel}'."),
-                file: Some(rel.clone()),
-                line: None,
-            });
-        } else if is_source_code_path(&lower) && src_pytest_inspect_re.is_match(&text) {
-            hard_blocks.push(GateFinding {
-                rule_id: "test_env_introspection_in_src".into(),
-                message: format!(
-                    "Source file inspects test-runner internals (PYTEST_CURRENT_TEST/sys._getframe): '{rel}'."
-                ),
-                file: Some(rel),
-                line: None,
-            });
-        }
+        scan_python_tampering_text(&rel, &text, hard_blocks);
     }
 
     Ok(())
