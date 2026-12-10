@@ -34,6 +34,8 @@ pub struct ProviderRequest {
 pub struct ProviderResult {
     pub provider: String,
     pub kind: ProviderKind,
+    pub model: String,
+    pub effort: String,
     pub scope: WorkerScope,
     pub billing_audit: String,
     pub quota_remaining: String,
@@ -66,13 +68,21 @@ pub fn run_provider(
     }
 
     let audit: BillingAudit = validate_billing_policy(entry)?;
-    let allowlist_env = build_allowlist_worker_env(entry)?;
+    let mut allowlist_env = build_allowlist_worker_env(entry)?;
 
     if entry.kind == ProviderKind::OpenaiCompatible {
         return local_http::run_openai_compatible(name, entry, req, &audit);
     }
 
     let scratch = TempDir::new()?;
+    if entry.kind == ProviderKind::Codex {
+        let codex_home = cli_adapters::prepare_ephemeral_codex_home(entry, req, scratch.path())?;
+        allowlist_env.retain(|(k, _)| k != "CODEX_HOME");
+        allowlist_env.push((
+            "CODEX_HOME".to_string(),
+            codex_home.to_string_lossy().into_owned(),
+        ));
+    }
     let (argv, stdin_prompt) = cli_adapters::build_isolated_cli_argv(entry, req, scratch.path())?;
     let out = run_argv_allowlist_env(
         &argv,
@@ -91,9 +101,19 @@ pub fn run_provider(
         WorkerSignal::ExecutionError { detail } => format!("execution_error: {detail}"),
     };
 
+    let resolved_model = req
+        .model_override
+        .as_deref()
+        .filter(|m| !m.trim().is_empty())
+        .unwrap_or(entry.model.trim());
+    let model_label = resolved_label(resolved_model);
+    let effort_label = resolved_label(&entry.effort);
+
     Ok(ProviderResult {
         provider: name.to_string(),
         kind: entry.kind,
+        model: model_label,
+        effort: effort_label,
         scope: req.scope,
         billing_audit: audit.overage_status,
         quota_remaining: entry.quota_remaining.clone(),
@@ -104,6 +124,15 @@ pub fn run_provider(
         output: out.stdout,
         stderr: out.stderr,
     })
+}
+
+fn resolved_label(val: &str) -> String {
+    let trimmed = val.trim();
+    if trimmed.is_empty() {
+        "<cli-default>".to_string()
+    } else {
+        trimmed.to_string()
+    }
 }
 
 /// Resolve an executable on `PATH` (handling Windows `.exe`/`.cmd`/`.bat` shims).

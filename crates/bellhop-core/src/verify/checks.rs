@@ -563,10 +563,11 @@ mod tests {
             "AGENTS.md".to_string(),
             "web/AGENTS.md".to_string(),
             "services/api/AGENTS.md".to_string(),
+            ".agents/queue/tasks/task_01.md".to_string(),
             "src/lib.rs".to_string(),
         ];
         for i in 1..=10 {
-            changed.push(format!(".agents/queue/tasks/task_{i:02}.md"));
+            changed.push(format!(".agents/skills/skill_{i:02}/guide.md"));
         }
 
         let mut blocks = Vec::new();
@@ -579,7 +580,7 @@ mod tests {
         assert!(blocks[0].message.contains("web/AGENTS.md"));
         assert!(blocks[0].message.contains("services/api/AGENTS.md"));
 
-        assert!(blocks[1].message.contains(".agents/**"));
+        assert!(blocks[1].message.contains(".agents/skills/**"));
         assert!(blocks[1].message.contains("(10 files)"));
         assert!(blocks[1].message.contains("(+7 more)"));
     }

@@ -228,7 +228,18 @@ impl WorktreeManager {
                 == 0;
             if exists {
                 let flag = if force { "-D" } else { "-d" };
-                self.git.run_checked(&["branch", flag, &branch])?;
+                let del_out = self.git.run_raw(&["branch", flag, &branch])?;
+                if del_out.status_code != 0 {
+                    let err_msg = del_out.stderr.trim();
+                    if !force {
+                        return Err(BellhopError::Git(format!(
+                            "Worktree removed, but branch '{branch}' is unmerged and was kept ({err_msg}). Re-run with `--force --delete-branch` (or `git branch -D {branch}`) to force-delete it."
+                        )));
+                    }
+                    return Err(BellhopError::Git(format!(
+                        "Failed to delete branch '{branch}': {err_msg}"
+                    )));
+                }
             }
         }
         Ok(())
@@ -446,10 +457,11 @@ fn resolve_worktree_base(repo_root: &Path, cfg: &ProjectConfig) -> Result<PathBu
         return Ok(if p.is_absolute() { p } else { repo_root.join(p) });
     }
 
-    // On Windows, prefer a short `%LOCALAPPDATA%\bellhop-ai\wt\<repo-hash-8>` root to stay well under 240 chars.
+    // On Windows, prefer a short `%USERPROFILE%\.bellhop-wt\<repo-hash-8>` root
+    // (avoiding `%LOCALAPPDATA%`, which MSIX desktop apps silently virtualize).
     #[cfg(windows)]
-    if let Some(local_app) = std::env::var_os("LOCALAPPDATA")
-        && !local_app.is_empty()
+    if let Some(user_profile) = std::env::var_os("USERPROFILE")
+        && !user_profile.is_empty()
     {
         let mut hasher = Sha256::new();
         hasher.update(repo_root.to_string_lossy().as_bytes());
@@ -458,9 +470,8 @@ fn resolve_worktree_base(repo_root: &Path, cfg: &ProjectConfig) -> Result<PathBu
             "{:02x}{:02x}{:02x}{:02x}",
             digest[0], digest[1], digest[2], digest[3]
         );
-        let candidate = PathBuf::from(local_app)
-            .join("bellhop-ai")
-            .join("wt")
+        let candidate = PathBuf::from(user_profile)
+            .join(".bellhop-wt")
             .join(short_repo);
         if candidate.to_string_lossy().len() < repo_root.join(".bellhop/worktrees").to_string_lossy().len() {
             return Ok(candidate);
@@ -553,5 +564,32 @@ mod tests {
         assert!(landed.worktree_removed);
         assert!(dir.path().join("feature.txt").is_file());
         assert!(dir.path().join("other.txt").is_file());
+    }
+
+    #[test]
+    fn remove_unmerged_branch_suggests_force_and_force_deletes() {
+        let (_dir, wt_root, git) = setup_repo();
+        let mgr = WorktreeManager {
+            git: git.clone(),
+            branch_prefix: "bellhop/".into(),
+            worktree_base: wt_root.path().to_path_buf(),
+        };
+
+        let info = mgr.create("T02", None).unwrap();
+        std::fs::write(info.path.join("unmerged.txt"), "draft\n").unwrap();
+        let wt_git = GitRunner::new(&info.path).unwrap();
+        wt_git.run_checked(&["add", "unmerged.txt"]).unwrap();
+        wt_git.run_checked(&["commit", "-m", "unmerged draft"]).unwrap();
+
+        let err = mgr.remove("T02", false, true).unwrap_err().to_string();
+        assert!(err.contains("--force --delete-branch"), "got: {err}");
+
+        mgr.remove("T02", true, true).unwrap();
+        let exists = git
+            .run_raw(&["show-ref", "--verify", "--quiet", "refs/heads/bellhop/t02"])
+            .unwrap()
+            .status_code
+            == 0;
+        assert!(!exists);
     }
 }

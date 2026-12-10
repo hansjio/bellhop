@@ -1,6 +1,6 @@
 //! CLI adapter command builders with strict MCP and rules isolation.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::global_config::{ProviderEntry, ProviderKind, WorkerScope};
 use crate::{BellhopError, Result};
@@ -97,13 +97,6 @@ pub fn build_isolated_cli_argv(
                 argv.push("-m".into());
                 argv.push(model.to_string());
             }
-            if !entry.effort.trim().is_empty() {
-                argv.push("-c".into());
-                argv.push(format!(
-                    "model_reasoning_effort=\"{}\"",
-                    entry.effort.trim()
-                ));
-            }
             argv.extend(entry.extra_args.iter().cloned());
             argv.push("-".into());
             stdin_prompt = Some(req.prompt.clone());
@@ -147,13 +140,6 @@ pub fn build_isolated_cli_argv(
                 argv.push("-m".into());
                 argv.push(model.to_string());
             }
-            if !entry.effort.trim().is_empty() {
-                argv.push("-c".into());
-                argv.push(format!(
-                    "model_reasoning_effort=\"{}\"",
-                    entry.effort.trim()
-                ));
-            }
             argv.extend(entry.extra_args.iter().cloned());
             argv.push("-p".into());
             argv.push(req.prompt.clone());
@@ -162,6 +148,59 @@ pub fn build_isolated_cli_argv(
     }
 
     Ok((argv, stdin_prompt))
+}
+
+/// Prepare an ephemeral `CODEX_HOME` directory containing only `auth.json` (if found)
+/// and a minimal isolated `config.toml` pinning `model`, `model_reasoning_effort`,
+/// and disabling hooks/plugins/apps/MCP servers.
+pub fn prepare_ephemeral_codex_home(
+    entry: &ProviderEntry,
+    req: &ProviderRequest,
+    scratch_dir: &Path,
+) -> Result<PathBuf> {
+    let codex_home = scratch_dir.join("codex-home");
+    std::fs::create_dir_all(&codex_home)?;
+
+    if let Some(auth_src) = find_codex_auth_json() {
+        let _ = std::fs::copy(auth_src, codex_home.join("auth.json"));
+    }
+
+    let resolved_model = req
+        .model_override
+        .as_deref()
+        .filter(|m| !m.trim().is_empty())
+        .unwrap_or_else(|| entry.model.trim());
+    let effort = entry.effort.trim();
+
+    let mut cfg = String::new();
+    if !resolved_model.is_empty() {
+        let escaped = resolved_model.replace('\\', "\\\\").replace('"', "\\\"");
+        cfg.push_str(&format!("model = \"{escaped}\"\n"));
+    }
+    if !effort.is_empty() {
+        let escaped = effort.replace('\\', "\\\\").replace('"', "\\\"");
+        cfg.push_str(&format!("model_reasoning_effort = \"{escaped}\"\n"));
+    }
+    cfg.push_str("\n[features]\nhooks = false\nplugins = false\napps = false\n");
+
+    std::fs::write(codex_home.join("config.toml"), cfg)?;
+    Ok(codex_home)
+}
+
+fn find_codex_auth_json() -> Option<PathBuf> {
+    if let Some(codex_home) = std::env::var_os("CODEX_HOME")
+        && !codex_home.is_empty()
+    {
+        let p = PathBuf::from(codex_home).join("auth.json");
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .filter(|s| !s.is_empty())?;
+    let p = PathBuf::from(home).join(".codex").join("auth.json");
+    p.is_file().then_some(p)
 }
 
 #[cfg(test)]
@@ -229,11 +268,23 @@ mod tests {
         let (codex_argv, _) =
             build_isolated_cli_argv(&codex_with_effort, &req, scratch.path()).unwrap();
         assert!(
-            codex_argv
-                .windows(2)
-                .any(|w| w[0] == "-c" && w[1] == "model_reasoning_effort=\"high\""),
-            "missing codex effort config override in {codex_argv:?}"
+            !codex_argv
+                .iter()
+                .any(|a| a.contains("model_reasoning_effort")),
+            "codex argv should not emit deprecated -c model_reasoning_effort: {codex_argv:?}"
         );
+
+        let codex_home =
+            prepare_ephemeral_codex_home(&codex_with_effort, &req, scratch.path()).unwrap();
+        let cfg_text = std::fs::read_to_string(codex_home.join("config.toml")).unwrap();
+        assert!(cfg_text.contains("model = \"gpt-5\""), "cfg={cfg_text}");
+        assert!(
+            cfg_text.contains("model_reasoning_effort = \"high\""),
+            "cfg={cfg_text}"
+        );
+        assert!(cfg_text.contains("[features]"), "cfg={cfg_text}");
+        assert!(cfg_text.contains("hooks = false"), "cfg={cfg_text}");
+        assert!(!cfg_text.contains("[mcp_servers"), "cfg={cfg_text}");
     }
 
     #[test]

@@ -386,3 +386,102 @@ fn cli_ci_writes_step_summary_and_scrubs_pytest_addopts() {
     let summary_text = std::fs::read_to_string(&summary_path).unwrap();
     assert!(summary_text.contains("bellhop-ai Truth Gate: Passed"));
 }
+
+#[test]
+fn cli_verify_blocked_exits_2_and_trust_from_config_works() {
+    let repo = TempDir::new().unwrap();
+    let store_dir = TempDir::new().unwrap();
+    let approvals_path = store_dir.path().join("approvals.toml");
+
+    assert!(
+        Command::new("git")
+            .args(["init", "-b", "main"])
+            .current_dir(repo.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        Command::new("git")
+            .args(["config", "user.name", "Bellhop Smoke"])
+            .current_dir(repo.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        Command::new("git")
+            .args(["config", "user.email", "bellhop-smoke.invalid"])
+            .current_dir(repo.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    std::fs::write(
+        repo.path().join(".bellhop.toml"),
+        "schema_version = 1\ntest_command = \"git --version\"\n",
+    )
+    .unwrap();
+    std::fs::write(repo.path().join(".gitignore"), ".bellhop/\n").unwrap();
+    assert!(
+        Command::new("git")
+            .args(["add", "."])
+            .current_dir(repo.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        Command::new("git")
+            .args(["commit", "-m", "base"])
+            .current_dir(repo.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    // Untrusted command must block with exit code 2 (both plain and --json).
+    let blocked_out = Command::new(bellhop_bin())
+        .arg("verify")
+        .arg(repo.path())
+        .env("BELLHOP_APPROVALS_PATH", &approvals_path)
+        .output()
+        .unwrap();
+    assert_eq!(blocked_out.status.code(), Some(2));
+    let blocked_stdout = String::from_utf8_lossy(&blocked_out.stdout);
+    assert!(
+        blocked_stdout.contains("untrusted_command"),
+        "expected untrusted_command block, got: {blocked_stdout}"
+    );
+
+    // `--from-config` checks and approves `test_command` from `.bellhop.toml`.
+    let check_before = Command::new(bellhop_bin())
+        .args(["trust", "check", "--from-config", "--repo"])
+        .arg(repo.path())
+        .env("BELLHOP_APPROVALS_PATH", &approvals_path)
+        .output()
+        .unwrap();
+    assert_eq!(check_before.status.code(), Some(2));
+
+    let approve_cfg = Command::new(bellhop_bin())
+        .args(["trust", "approve", "--from-config", "--repo"])
+        .arg(repo.path())
+        .env("BELLHOP_APPROVALS_PATH", &approvals_path)
+        .output()
+        .unwrap();
+    assert!(approve_cfg.status.success());
+
+    let verify_ok = Command::new(bellhop_bin())
+        .arg("verify")
+        .arg(repo.path())
+        .env("BELLHOP_APPROVALS_PATH", &approvals_path)
+        .output()
+        .unwrap();
+    assert!(
+        verify_ok.status.success(),
+        "verify failed: code={:?} stdout={} stderr={}",
+        verify_ok.status.code(),
+        String::from_utf8_lossy(&verify_ok.stdout),
+        String::from_utf8_lossy(&verify_ok.stderr)
+    );
+}
