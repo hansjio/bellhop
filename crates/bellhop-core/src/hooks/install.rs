@@ -1,0 +1,353 @@
+//! Idempotent native hook installer (`bellhop-ai install-hooks`).
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use crate::git::GitRunner;
+use crate::hooks::HookHarness;
+use crate::{BellhopError, Result};
+
+/// Target installation scope for harness hook configs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HookInstallScope {
+    Project,
+    User,
+}
+
+/// Options controlling [`install_hooks`].
+#[derive(Debug, Clone)]
+pub struct InstallHooksOptions {
+    pub repo: Option<PathBuf>,
+    pub harnesses: Vec<HookHarness>,
+    pub scope: HookInstallScope,
+    pub binary_override: Option<PathBuf>,
+    pub dry_run: bool,
+}
+
+/// Result for one harness config file updated by [`install_hooks`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct InstalledHarnessConfig {
+    pub harness: HookHarness,
+    pub config_path: PathBuf,
+    pub events: Vec<String>,
+    pub changed: bool,
+    pub note: Option<String>,
+}
+
+/// Aggregate installation report returned by [`install_hooks`].
+#[derive(Debug, Clone, Serialize)]
+pub struct InstallHooksReport {
+    pub scope: HookInstallScope,
+    pub binary_path: String,
+    pub dry_run: bool,
+    pub configs: Vec<InstalledHarnessConfig>,
+}
+
+/// Install or refresh Bellhop native hooks for the requested harnesses.
+pub fn install_hooks(opts: &InstallHooksOptions) -> Result<InstallHooksReport> {
+    let bin_path = resolve_binary_path(opts.binary_override.as_deref())?;
+    let bin_str = format_command_binary(&bin_path);
+
+    let repo_root = match opts.scope {
+        HookInstallScope::Project => {
+            let base = opts.repo.as_deref().unwrap_or_else(|| Path::new("."));
+            Some(
+                GitRunner::discover(base)
+                    .map(|g| g.repo_root().to_path_buf())
+                    .unwrap_or_else(|_| dunce::canonicalize(base).unwrap_or_else(|_| base.to_path_buf())),
+            )
+        }
+        HookInstallScope::User => None,
+    };
+
+    let harnesses = if opts.harnesses.is_empty() {
+        vec![HookHarness::Claude, HookHarness::Codex, HookHarness::Agy]
+    } else {
+        opts.harnesses.clone()
+    };
+
+    let mut configs = Vec::new();
+    for harness in harnesses {
+        let cfg_path = target_config_path(harness, opts.scope, repo_root.as_deref())?;
+        let desired = desired_hooks_for_harness(harness, &bin_str);
+        let events: Vec<String> = desired.iter().map(|(e, _)| (*e).to_string()).collect();
+
+        let existing_raw = if cfg_path.is_file() {
+            std::fs::read_to_string(&cfg_path)?
+        } else {
+            String::new()
+        };
+
+        let mut root_val: Value = if existing_raw.trim().is_empty() {
+            json!({})
+        } else {
+            serde_json::from_str(&existing_raw).map_err(|e| {
+                BellhopError::Config(format!(
+                    "Existing hook config '{}' is not valid JSON: {e}",
+                    cfg_path.display()
+                ))
+            })?
+        };
+
+        merge_harness_hooks(&mut root_val, desired)?;
+        let rendered = format!("{}\n", serde_json::to_string_pretty(&root_val).unwrap());
+        let changed = rendered != existing_raw;
+
+        if changed && !opts.dry_run {
+            if let Some(parent) = cfg_path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&cfg_path, &rendered)?;
+        }
+
+        let note = match harness {
+            HookHarness::Codex => Some(
+                "Run `/hooks` once inside Codex CLI to approve `trusted_hash` for Bellhop hooks."
+                    .to_string(),
+            ),
+            _ => None,
+        };
+
+        configs.push(InstalledHarnessConfig {
+            harness,
+            config_path: cfg_path,
+            events,
+            changed,
+            note,
+        });
+    }
+
+    Ok(InstallHooksReport {
+        scope: opts.scope,
+        binary_path: bin_str,
+        dry_run: opts.dry_run,
+        configs,
+    })
+}
+
+fn resolve_binary_path(override_path: Option<&Path>) -> Result<PathBuf> {
+    let raw = match override_path {
+        Some(p) => p.to_path_buf(),
+        None => std::env::current_exe()?,
+    };
+    Ok(dunce::canonicalize(&raw).unwrap_or(raw))
+}
+
+fn format_command_binary(path: &Path) -> String {
+    let s = path.to_string_lossy();
+    if s.contains(' ') {
+        format!("\"{s}\"")
+    } else {
+        s.into_owned()
+    }
+}
+
+fn user_home_dir() -> Result<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .ok_or_else(|| {
+            BellhopError::Config("Cannot determine home directory (HOME/USERPROFILE unset)".into())
+        })
+}
+
+fn target_config_path(
+    harness: HookHarness,
+    scope: HookInstallScope,
+    repo_root: Option<&Path>,
+) -> Result<PathBuf> {
+    match scope {
+        HookInstallScope::Project => {
+            let root = repo_root.ok_or_else(|| {
+                BellhopError::Config("Project scope requires a repository path.".into())
+            })?;
+            Ok(match harness {
+                HookHarness::Claude => root.join(".claude").join("settings.local.json"),
+                HookHarness::Codex => root.join(".codex").join("hooks.json"),
+                HookHarness::Agy => root.join(".agents").join("hooks.json"),
+            })
+        }
+        HookInstallScope::User => {
+            let home = user_home_dir()?;
+            Ok(match harness {
+                HookHarness::Claude => home.join(".claude").join("settings.json"),
+                HookHarness::Codex => home.join(".codex").join("hooks.json"),
+                HookHarness::Agy => home.join(".gemini").join("config").join("hooks.json"),
+            })
+        }
+    }
+}
+
+fn desired_hooks_for_harness(harness: HookHarness, bin: &str) -> Vec<(&'static str, Value)> {
+    let h = harness.as_str();
+    match harness {
+        HookHarness::Claude => vec![
+            (
+                "PreToolUse",
+                json!({
+                    "matcher": "Edit|Write|MultiEdit|NotebookEdit",
+                    "hooks": [{ "type": "command", "command": format!("{bin} hook {h} pre-tool-use") }]
+                }),
+            ),
+            (
+                "Stop",
+                json!({
+                    "hooks": [{ "type": "command", "command": format!("{bin} hook {h} stop") }]
+                }),
+            ),
+            (
+                "PreCompact",
+                json!({
+                    "hooks": [{ "type": "command", "command": format!("{bin} hook {h} pre-compact") }]
+                }),
+            ),
+            (
+                "SessionStart",
+                json!({
+                    "matcher": "compact",
+                    "hooks": [{ "type": "command", "command": format!("{bin} hook {h} session-start") }]
+                }),
+            ),
+        ],
+        HookHarness::Codex => vec![
+            (
+                "PreToolUse",
+                json!({
+                    "matcher": "Edit|Write|MultiEdit",
+                    "hooks": [{ "type": "command", "command": format!("{bin} hook {h} pre-tool-use") }]
+                }),
+            ),
+            (
+                "Stop",
+                json!({
+                    "hooks": [{ "type": "command", "command": format!("{bin} hook {h} stop") }]
+                }),
+            ),
+        ],
+        HookHarness::Agy => vec![
+            (
+                "PreToolUse",
+                json!({
+                    "hooks": [{ "type": "command", "command": format!("{bin} hook {h} pre-tool-use") }]
+                }),
+            ),
+            (
+                "PostInvocation",
+                json!({
+                    "hooks": [{ "type": "command", "command": format!("{bin} hook {h} post-invocation") }]
+                }),
+            ),
+            (
+                "Stop",
+                json!({
+                    "hooks": [{ "type": "command", "command": format!("{bin} hook {h} stop") }]
+                }),
+            ),
+        ],
+    }
+}
+
+fn merge_harness_hooks(root_val: &mut Value, desired: Vec<(&'static str, Value)>) -> Result<()> {
+    let root_obj = root_val
+        .as_object_mut()
+        .ok_or_else(|| BellhopError::Config("Hook config root must be a JSON object.".into()))?;
+
+    let hooks_val = root_obj
+        .entry("hooks".to_string())
+        .or_insert_with(|| Value::Object(Map::new()));
+    let hooks_obj = hooks_val
+        .as_object_mut()
+        .ok_or_else(|| BellhopError::Config("Hook config `hooks` field must be a JSON object.".into()))?;
+
+    for (event_name, entry) in desired {
+        let arr_val = hooks_obj
+            .entry(event_name.to_string())
+            .or_insert_with(|| Value::Array(Vec::new()));
+        let arr = arr_val.as_array_mut().ok_or_else(|| {
+            BellhopError::Config(format!("Hook event '{event_name}' must be a JSON array."))
+        })?;
+        arr.retain(|item| !is_bellhop_hook_entry(item));
+        arr.push(entry);
+    }
+    Ok(())
+}
+
+fn is_bellhop_hook_entry(entry: &Value) -> bool {
+    entry
+        .get("hooks")
+        .and_then(Value::as_array)
+        .is_some_and(|list| {
+            list.iter().any(|h| {
+                h.get("command")
+                    .and_then(Value::as_str)
+                    .is_some_and(|cmd| cmd.contains("bellhop-ai") && cmd.contains(" hook "))
+            })
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn install_hooks_is_idempotent_and_preserves_existing_hooks() {
+        let repo = TempDir::new().unwrap();
+        std::fs::create_dir_all(repo.path().join(".claude")).unwrap();
+        std::fs::write(
+            repo.path().join(".claude/settings.local.json"),
+            serde_json::to_string_pretty(&json!({
+                "permissions": { "allow": ["Bash(cargo test:*)"] },
+                "hooks": {
+                    "PreToolUse": [
+                        { "matcher": "Bash", "hooks": [{ "type": "command", "command": "echo custom" }] }
+                    ]
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let opts = InstallHooksOptions {
+            repo: Some(repo.path().to_path_buf()),
+            harnesses: vec![HookHarness::Claude, HookHarness::Codex, HookHarness::Agy],
+            scope: HookInstallScope::Project,
+            binary_override: Some(PathBuf::from("/usr/local/bin/bellhop-ai")),
+            dry_run: false,
+        };
+
+        let first = install_hooks(&opts).unwrap();
+        assert!(first.configs.iter().all(|c| c.changed));
+
+        // Existing custom hook & permissions must remain intact.
+        let claude_raw = std::fs::read_to_string(repo.path().join(".claude/settings.local.json")).unwrap();
+        let claude_json: Value = serde_json::from_str(&claude_raw).unwrap();
+        assert_eq!(claude_json["permissions"]["allow"][0], "Bash(cargo test:*)");
+        assert_eq!(claude_json["hooks"]["PreToolUse"].as_array().unwrap().len(), 2);
+
+        // Second run must be a no-op.
+        let second = install_hooks(&opts).unwrap();
+        assert!(second.configs.iter().all(|c| !c.changed));
+    }
+
+    #[test]
+    fn install_hooks_dry_run_does_not_write_files() {
+        let repo = TempDir::new().unwrap();
+        let opts = InstallHooksOptions {
+            repo: Some(repo.path().to_path_buf()),
+            harnesses: vec![HookHarness::Codex],
+            scope: HookInstallScope::Project,
+            binary_override: Some(PathBuf::from("C:\\Program Files\\Bellhop\\bellhop-ai.exe")),
+            dry_run: true,
+        };
+        let rep = install_hooks(&opts).unwrap();
+        assert_eq!(rep.configs.len(), 1);
+        assert!(rep.configs[0].changed);
+        assert!(rep.configs[0].note.as_deref().unwrap().contains("/hooks"));
+        assert!(!repo.path().join(".codex/hooks.json").exists());
+    }
+}

@@ -73,15 +73,28 @@
   - *Time-sensitive / fast-decaying:* Prompt-sensitivity findings (e.g., older-generation framing/proficiency degradation), context-file bloat thresholds, per-role `(model, effort)` recommendations, CLI hook schemas, and subscription perk tables (`perks.toml`).
 - **Anti-staleness rule:** Stamp every time-sensitive assumption with `verified_date`, keep opinionated heuristics toggleable/overridable in config rather than hardcoded forever, and continuously re-validate assumptions against live empirical runs (`v0.3` local `history.jsonl` and `Harbor` ablations) instead of treating past studies or user reports as permanent truth.
 
+### D9. `v0.3.0` Architecture & Cut Line (Synthesized 2026-12-10)
+- Consolidated from [V03_RESEARCH_SYNTHESIS.md](V03_RESEARCH_SYNTHESIS.md); all 7 choices below are locked for `v0.3.0`:
+  1. **Pure-Rust CLI + Library Cut Line:** Keep `v0.3.0` strictly pure-Rust CLI (`bellhop-ai`) + library (`bellhop-core`) with zero native GUI dependencies. Defer native Desktop UI to `v1.0`/`v2.0` (`GPUI 0.3.0` + `gpui-kit` primary target, `Iced 0.14+` fallback, `Tauri v2` rejected; optional zero-dep `127.0.0.1` `bellhop-ai ui` HTML bridge only if visual buttons are needed before `v1.0`).
+  2. **Single Compiled Rust Hook Dispatcher:** Implement `bellhop-ai hook <claude|codex|agy> <event>` + `bellhop-ai install-hooks` using one compiled binary (zero shell scripts) with version-gated per-harness adapters—never aliasing event names across harnesses. `agy` hooks always exit `0` wrapped in `catch_unwind`; Codex `Stop` emits strictly `{"decision":"block","reason":...}` without unknown fields (`#[serde(deny_unknown_fields)]`). Enforce recursion protection via `.bellhop/worker.lock` + `BELLHOP_DEPTH=1`, `<2 KB` `HANDOFF.md` snapshots, dirty-diff hash filtering on `Stop`, and disk-backed `.bellhop/stop_guard.json` capping consecutive `Stop` blocks at **2** per `(session_id, diff_hash)`.
+  3. **Ultra-Thin 3-Tool `stdio` MCP (`delegate`, `verify`, `handoff`):** Built on `rmcp v3.12` with `default-features = false` (excluding `chrono` to avoid `RUSTSEC-2026-0543`), strictly for shell-less GUI hosts (never registered inside CLI harnesses), `<= 428` tokens bare, `additionalProperties: false`, stderr-only logging, and 4-layer recursion blocking.
+  4. **Explicit `(model, effort)` Isolation, `<2 KB` Meta-Advisor, & `W01`–`W07` Waste Warnings:** Strip sticky effort env vars (`CLAUDE_CODE_EFFORT_LEVEL`/`CLAUDE_EFFORT`), disable `fastMode`/`advisorModel`, replace deprecated Codex `-c model_reasoning_effort` with a Bellhop-managed ephemeral `CODEX_HOME`, close stdin (`Stdio::null()`) on `agy -p`, keep deterministic commands at `0` tokens while scoping optional `bellhop-ai advise` to `<= 2 KB` structured packets, and surface 7 snoozable waste warnings (`W01`–`W07`) in `doctor`.
+  5. **Trust-Safe Per-Project `.bellhop.toml` `[roles]`:** Strictly `#[serde(deny_unknown_fields)]`, allowing repos to reorder **only** symbolic profile IDs defined in user-global `providers.toml` (with `allow_repo_selection = false` default for metered `api` profiles; rejecting `command`/`args`/`env`/`base_url`/`hooks` keys at parse time).
+  6. **Managed-Copy Loadouts & Dated `perks.toml`:** Store SHA-256-verified packages in `~/.bellhop/library/{skills,specs,mcps}/`; materialize managed copies (never Windows symlinks) tracked in `.bellhop/loadout.lock` and hidden via `.git/info/exclude`; maintain offline dated `perks.toml` (`verified_date`, `[stale >90d]`, `documented | detected | entitled | available-now`, distinguishing `local-execution` vs `cloud-execution`).
+  7. **0-Token 3,500-Commit Tier-1 FPR Certification (`<= 0.1%`), Paired Ablations, & Local Scoreboard:** Certify `bellhop-ai verify` across $N \ge 3,500$ clean commits at 0 LLM tokens ($k = 0 \implies \text{FPR} \le 0.086\%$ at 95% one-sided Clopper-Pearson confidence), run 4-arm paired ablations (`Harbor`, `ImpossibleBench`, `SWE-Refactor`), and record local `0600` `history.jsonl` + `stats` + scrubbed `bellhop-ai feedback --out` (telemetry strictly `OFF` by default).
+
 ---
 
 ## 2. Next Actions & Deferred Research
 
-1. **Immediate Next Steps (`v0.1` -> `v0.2`):**
-   - `v0.1` core Rust workspace (`bellhop-core` + `bellhop-cli`: `init`, `trust`, `verify`, `preflight`, `handoff`, `digest`/`check-claims`, `doctor`/`selftest`) is built and tested on `feat/phase1-core`.
+1. **Shipped (`v0.1.0` & `v0.2.0`):**
+   - `v0.1` core (`init`, `trust`, `verify`, `preflight`, `handoff`, `digest`/`check-claims`, `doctor`/`selftest`) and `v0.2.0` (tagged `v0.2.0` on `main`: cross-bucket delegation, billing/MCP firewall, short-path worktrees, blind cross-family `review`, atomic CAS `land`) are shipped.
    - Reserve `bellhop-ai` / `bellhop-ai-core` on `crates.io` / `PyPI` / `npm` prior to public launch (keeping the GitHub repository named `bellhop`).
-2. **Deferred to Future Research Round (before `v0.3`/`v2.0`):**
-   - Anti-"meat-proxy" & novice-aligned prompt UX patterns (how diff review focus cues and grounded starter prompts reduce automation bias).
-   - Low-maintenance catalog design (`perks.toml` / `models.dev`-style registry) and non-annoying situational nudge UX for non-CLI subscription perks (Web Deep Research, Google Colab, NotebookLM, Flow/image gen, monthly AI Studio/API credits).
-   - Final `v2.0` Desktop UI validation spike (`Tauri v2` Linux WebKitGTK vs `GPUI`+`gpui-kit` / `Iced 0.14+` accessibility & diff rendering) before building `v2.0` screens.
-   - Offline classical ML routing / Tier-2 risk-ranking calibration using `eval/` `Harbor` logs (strictly after simple deterministic rules + `Harbor` baseline data exist).
+2. **Active Milestone (`v0.3.0` Phases 3A–3D):**
+   - **Phase 3A:** Single compiled native Rust hook dispatcher (`bellhop-ai hook <claude|codex|agy> <event>`) + `bellhop-ai install-hooks` with `.bellhop/worker.lock` recursion blocking and bounded `Stop` loop guard.
+   - **Phase 3B:** Ultra-thin 3-tool `stdio` MCP (`rmcp v3.12`, `default-features = false`), explicit `(model, effort)` isolation, `<= 2 KB` `advise`, and `W01`–`W07` waste warnings.
+   - **Phase 3C:** Trust-safe `.bellhop.toml` `[roles]`, managed-copy Loadout Manager, and dated `perks.toml` advisor.
+   - **Phase 3D:** 0-token 3,500-commit FPR certification, 4-arm `Harbor`/`ImpossibleBench`/`SWE-Refactor` paired ablations, local `history.jsonl` scoreboard, and scrubbed `feedback`.
+3. **Deferred to `v1.0` / `v2.0`:**
+   - Native Desktop App in pure Rust (`GPUI 0.3.0` + `gpui-kit` primary target, `Iced 0.14+` fallback) once `v0.3` schemas stabilize.
+   - Offline classical ML routing / Tier-2 risk-ranking calibration strictly after deterministic rules and real `Harbor` logs exist.

@@ -1,6 +1,7 @@
 //! Thin CLI entry point for `bellhop-ai`.
 
 mod delegation;
+mod hooks;
 
 use std::io::IsTerminal;
 use std::path::PathBuf;
@@ -17,6 +18,7 @@ use bellhop_core::verify::{TaskType, VerifyOptions, VerifyReport, VerifyStatus, 
 use bellhop_core::{BellhopError, Result};
 
 use delegation::{CliRole, CliScope, WorktreeAction};
+use hooks::{CliHookEvent, CliHookHarness, CliHookScope};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -227,6 +229,30 @@ enum Commands {
         delete_branch: bool,
         #[arg(long, default_value = ".")]
         repo: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Native harness hook dispatcher (`claude`, `codex`, `agy`). Reads event JSON from stdin.
+    Hook {
+        #[arg(value_enum)]
+        harness: CliHookHarness,
+        #[arg(value_enum)]
+        event: CliHookEvent,
+        #[arg(long)]
+        repo: Option<PathBuf>,
+    },
+    /// Install idempotent native hook entries into `.claude/`, `.codex/`, and `.agents/`/`~/.gemini/`.
+    InstallHooks {
+        #[arg(long = "harness", value_enum)]
+        harnesses: Vec<CliHookHarness>,
+        #[arg(long, value_enum, default_value_t = CliHookScope::Project)]
+        scope: CliHookScope,
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        binary: Option<PathBuf>,
+        #[arg(long)]
+        dry_run: bool,
         #[arg(long)]
         json: bool,
     },
@@ -484,6 +510,19 @@ fn run(cli: Cli) -> Result<ExitCode> {
             repo,
             json,
         } => delegation::cmd_land(task_id, target, delete_branch, repo, json),
+        Commands::Hook {
+            harness,
+            event,
+            repo,
+        } => hooks::cmd_hook(harness, event, repo),
+        Commands::InstallHooks {
+            harnesses,
+            scope,
+            repo,
+            binary,
+            dry_run,
+            json,
+        } => hooks::cmd_install_hooks(harnesses, scope, repo, binary, dry_run, json),
     }
 }
 

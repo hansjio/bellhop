@@ -1,0 +1,134 @@
+//! CLI handlers for `v0.3` native harness hooks (`hook`, `install-hooks`).
+
+use std::io::{IsTerminal, Read};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::ValueEnum;
+
+use bellhop_core::Result;
+use bellhop_core::hooks::install::{HookInstallScope, InstallHooksOptions, install_hooks};
+use bellhop_core::hooks::{HookEvent, HookHarness, dispatch_hook};
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum CliHookHarness {
+    Claude,
+    Codex,
+    Agy,
+}
+
+impl From<CliHookHarness> for HookHarness {
+    fn from(val: CliHookHarness) -> Self {
+        match val {
+            CliHookHarness::Claude => HookHarness::Claude,
+            CliHookHarness::Codex => HookHarness::Codex,
+            CliHookHarness::Agy => HookHarness::Agy,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum CliHookEvent {
+    PreToolUse,
+    Stop,
+    PreCompact,
+    SessionStart,
+    PreInvocation,
+    PostInvocation,
+}
+
+impl From<CliHookEvent> for HookEvent {
+    fn from(val: CliHookEvent) -> Self {
+        match val {
+            CliHookEvent::PreToolUse => HookEvent::PreToolUse,
+            CliHookEvent::Stop => HookEvent::Stop,
+            CliHookEvent::PreCompact => HookEvent::PreCompact,
+            CliHookEvent::SessionStart => HookEvent::SessionStart,
+            CliHookEvent::PreInvocation => HookEvent::PreInvocation,
+            CliHookEvent::PostInvocation => HookEvent::PostInvocation,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum CliHookScope {
+    Project,
+    User,
+}
+
+impl From<CliHookScope> for HookInstallScope {
+    fn from(val: CliHookScope) -> Self {
+        match val {
+            CliHookScope::Project => HookInstallScope::Project,
+            CliHookScope::User => HookInstallScope::User,
+        }
+    }
+}
+
+pub fn cmd_hook(
+    harness: CliHookHarness,
+    event: CliHookEvent,
+    repo: Option<PathBuf>,
+) -> Result<ExitCode> {
+    let stdin_json = if std::io::stdin().is_terminal() {
+        "{}".to_string()
+    } else {
+        let mut buf = String::new();
+        std::io::stdin().read_to_string(&mut buf)?;
+        buf
+    };
+
+    let outcome = dispatch_hook(harness.into(), event.into(), &stdin_json, repo.as_deref());
+    if let Some(err) = &outcome.stderr {
+        eprintln!("{err}");
+    }
+    if let Some(out) = &outcome.stdout {
+        println!("{out}");
+    }
+    Ok(ExitCode::from(outcome.exit_code))
+}
+
+pub fn cmd_install_hooks(
+    harnesses: Vec<CliHookHarness>,
+    scope: CliHookScope,
+    repo: PathBuf,
+    binary: Option<PathBuf>,
+    dry_run: bool,
+    json: bool,
+) -> Result<ExitCode> {
+    let opts = InstallHooksOptions {
+        repo: Some(repo),
+        harnesses: harnesses.into_iter().map(Into::into).collect(),
+        scope: scope.into(),
+        binary_override: binary,
+        dry_run,
+    };
+    let report = install_hooks(&opts)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report).unwrap());
+    } else {
+        anstream::println!(
+            "bellhop-ai install-hooks ({:?}{}) -> {}",
+            report.scope,
+            if report.dry_run { ", dry-run" } else { "" },
+            report.binary_path
+        );
+        for cfg in &report.configs {
+            anstream::println!(
+                "  [{:?}] {} ({}) — events: {}",
+                cfg.harness,
+                cfg.config_path.display(),
+                if cfg.changed {
+                    if report.dry_run { "would update" } else { "updated" }
+                } else {
+                    "unchanged"
+                },
+                cfg.events.join(", ")
+            );
+            if let Some(note) = &cfg.note {
+                anstream::println!("    note: {note}");
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}

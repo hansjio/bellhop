@@ -69,6 +69,9 @@ pub fn run_provider(
 
     let audit: BillingAudit = validate_billing_policy(entry)?;
     let mut allowlist_env = build_allowlist_worker_env(entry)?;
+    let _worker_lock = crate::hooks::guard::WorkerLockGuard::acquire(workdir, name).ok();
+    allowlist_env.retain(|(k, _)| k != "BELLHOP_DEPTH");
+    allowlist_env.push(("BELLHOP_DEPTH".to_string(), "1".to_string()));
 
     if entry.kind == ProviderKind::OpenaiCompatible {
         return local_http::run_openai_compatible(name, entry, req, &audit);

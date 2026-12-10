@@ -6,6 +6,7 @@ pub mod firewall;
 pub mod git;
 pub mod global_config;
 pub mod handoff;
+pub mod hooks;
 pub mod init;
 pub mod preflight;
 pub mod process;
