@@ -3,7 +3,7 @@
 An open-source (MIT) **local AI coding sidecar, Two-Tier Truth Gate, and `<2 KB` session handoff tool** built in pure Rust (`bellhop-core` + `bellhop-cli`; CLI executable `bellhop-ai`) to work alongside whichever AI coding harness you already use (`Claude`, `Codex`, `Antigravity`, `Cursor`, `Gemini CLI`, or local LLMs).
 
 > **Naming note:** The application and GitHub repository are **Bellhop**. The install package and CLI executable use `bellhop-ai` solely to avoid registry (`crates.io`/`PyPI`) and `$PATH` collisions with unrelated existing tools named `bellhop`.
-> **Project status (`v0.2.0`):** Core Truth Gate & `<2 KB` handoff (`v0.1`) plus cross-bucket delegation, billing/MCP firewall, short-path isolated worktrees, blind cross-family review, and atomic CAS `land` (`v0.2.0`) are implemented, tested across 3-OS CI, and dogfooded on external repositories. See [`docs/DECISIONS.md`](docs/DECISIONS.md), [`docs/RESEARCH_SYNTHESIS.md`](docs/RESEARCH_SYNTHESIS.md), [`docs/V03_RESEARCH_SYNTHESIS.md`](docs/V03_RESEARCH_SYNTHESIS.md), [`docs/BLUEPRINT.md`](docs/BLUEPRINT.md), [`docs/REFERENCES.md`](docs/REFERENCES.md), and [`docs/OPEN_QUESTIONS.md`](docs/OPEN_QUESTIONS.md).
+> **Project status (`v0.2.0` + `v0.3.0` Phases 3A–3C):** Core Truth Gate & `<2 KB` handoff (`v0.1`) plus cross-bucket delegation, billing/MCP firewall, short-path worktrees, blind review, and atomic CAS `land` (`v0.2.0`) are shipped; `v0.3.0` Phases 3A–3C (native hooks, thin 3-tool MCP, `verify --clean`, `advise`, `W01`–`W07` waste warnings, trust-safe `[roles]` + `.bellhop/local.toml` stealth overlay, managed-copy `loadout`, and dated `perks`) are implemented on `main` / PR #24, with Phase 3D (`Harbor` benchmarks, 3,500-commit FPR certification, `history.jsonl`/`stats`/`feedback`) remaining before tagging `v0.3.0`. See [`docs/DECISIONS.md`](docs/DECISIONS.md), [`docs/RESEARCH_SYNTHESIS.md`](docs/RESEARCH_SYNTHESIS.md), [`docs/V03_RESEARCH_SYNTHESIS.md`](docs/V03_RESEARCH_SYNTHESIS.md), [`docs/BLUEPRINT.md`](docs/BLUEPRINT.md), [`docs/REFERENCES.md`](docs/REFERENCES.md), and [`docs/OPEN_QUESTIONS.md`](docs/OPEN_QUESTIONS.md).
 
 ---
 
@@ -97,6 +97,42 @@ bellhop-ai review "<worktree-path>" --base main --builder-provider agy
 bellhop-ai land t01 --target main --delete-branch
 ```
 
+### `v0.3` Preview Commands (Phases 3A–3C)
+
+```powershell
+# Install compiled native hooks (PreToolUse, Stop, PreCompact, SessionStart) for Claude/Codex/Agy
+bellhop-ai install-hooks --harness claude --scope project
+
+# Verify in a fresh detached worktree (ignores local untracked .env)
+bellhop-ai verify --clean
+
+# <=2 KB cross-family Meta-Advisor and snoozable doctor waste warnings (W01-W07)
+bellhop-ai advise --question "What is the riskiest gap in our current diff?" --dry-run
+bellhop-ai doctor --snooze W03_INSTRUCTION_BLOAT
+
+# Ultra-thin 3-tool stdio MCP server (reserved for shell-less GUI hosts)
+bellhop-ai mcp
+
+# Trust-safe per-project [roles] ordering (supports .bellhop/local.toml stealth overlay)
+bellhop-ai roles --repo . --resolved
+
+# Managed-copy Loadout Manager (~/.bellhop/library/{skills,specs,mcps}/)
+bellhop-ai loadout add skills focus-skill path/to/skill
+bellhop-ai loadout enable skills focus-skill
+bellhop-ai loadout status
+bellhop-ai loadout disable skills focus-skill
+
+# Dated offline subscription perks & capabilities advisor (local-execution vs cloud-execution)
+bellhop-ai perks --init
+```
+
+### Where Does Memory Live?
+
+- **`AGENTS.md` (and `CLAUDE.md` / `GEMINI.md`):** Permanent, concise project rules (kept under 200 lines / 8 KB).
+- **`.bellhop/HANDOFF.md`:** `<2 KB` right-now session pointer (`HEAD`, test status, pinned `Do-Not` constraints, and `--next` step).
+- **`.bellhop/local.toml`:** Stealth local-only overrides (`test_command`, `[roles]`, muted advisories) that stay untracked in OSS/team PRs.
+- **`docs/DECISIONS.md` & `WORK_LOG.md`:** Durable architectural decisions and SHA-anchored plain-English work digests checked by `check-claims`.
+
 ---
 
 ## Two-Tier Truth Gate Overview
@@ -114,7 +150,7 @@ bellhop-ai land t01 --target main --delete-branch
 
 - **Not an OS kernel sandbox:** Git/worktree checks do not isolate `$HOME` or network access; run untrusted stranger repositories inside a container or VM.
 - **Not a semantic correctness oracle:** Passing tests never verify business logic or security design—human diff review remains essential.
-- **Current scope:** Native harness hooks, optional 3-tool MCP, and `Harbor` benchmarks (`v0.3`), plus the native Desktop App (`v2.0`), are staged next and not yet built.
+- **Current scope:** `v0.3.0` Phase 3D (`Harbor`/`ImpossibleBench` paired ablations, 3,500-commit Tier-1 FPR certification, local `history.jsonl` scoreboard, and scrubbed `feedback`), plus the native Desktop App (`v1.0`/`v2.0`), are staged next and not yet built.
 
 ---
 
@@ -122,7 +158,7 @@ bellhop-ai land t01 --target main --delete-branch
 
 | Folder | Contents |
 |---|---|
-| `crates/bellhop-core/` | Pure-Rust core library (`git`, `config`, `global_config`, `trust`, `firewall`, `worktree`, `providers`, `review`, `process`, `unicode`, `test_normalizer`, `verify`, `preflight`, `handoff`, `doctor`) |
+| `crates/bellhop-core/` | Pure-Rust core library (`git`, `config`, `global_config`, `trust`, `firewall`, `worktree`, `providers`, `review`, `process`, `unicode`, `test_normalizer`, `verify`, `preflight`, `handoff`, `doctor`, `hooks`, `advise`, `waste`, `loadout`, `perks`) |
 | `crates/bellhop-cli/` | Thin `bellhop-ai` CLI binary and end-to-end integration tests |
 | `docs/` | Locked decisions ([`DECISIONS.md`](docs/DECISIONS.md)), research syntheses ([`RESEARCH_SYNTHESIS.md`](docs/RESEARCH_SYNTHESIS.md), [`V03_RESEARCH_SYNTHESIS.md`](docs/V03_RESEARCH_SYNTHESIS.md)), and staged blueprint ([`BLUEPRINT.md`](docs/BLUEPRINT.md)) |
 | `queue/`, `discovery/`, `templates/` | Legacy v0 Windows PowerShell scripts and starter templates (reference during migration) |

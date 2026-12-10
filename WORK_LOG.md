@@ -74,3 +74,62 @@
   - `docs/OPEN_QUESTIONS.md`
 - **Rejected Alternatives:**
   - Bundling rustls/ring/aws-lc-rs C-toolchain TLS deps on default build
+
+## v0.3.0 Phases 3A-3C: Native Hooks, Thin MCP, Waste/Advise, Dogfood Fixes, & Loadout/Perks (`verified_at: 2dfa045`)
+- **Summary:** Implemented native compiled hooks, thin 3-tool stdio MCP, clean-worktree verify, advise + W01-W07 waste warnings, dogfood fixes (#17, #19-#21), trust-safe [roles] + stealth local.toml, managed-copy loadout manager, and dated offline perks advisor.
+- **Verification:** Not run in this digest call
+- **Commits:**
+  - `2dfa045 feat(v0.3): Phase 3C trust-safe [roles], managed-copy loadout manager, & dated perks advisor`
+  - `77be3d8 Merge pull request #23 from hansjio/fix/dogfood-17-19-20-21`
+  - `19e96ad fix(cli): box clap subcommand args and raise MSVC stack size for Windows CI`
+  - `15a78a4 fix: resolve dogfooding bugs (#17, #19-#21) and polish --help (Refs #22)`
+  - `0342731 feat(v0.3): clean-worktree verify (#15), fast Stop hook, quota research, & Phase 3B (#18)`
+  - `d915a8d Merge pull request #16 from hansjio/feat/v03-phase3a-hooks`
+  - `71ee13a fix(hooks): fix CI test hygiene, add Grep/PowerShell matcher & install notes`
+  - `a0ee71e fix(hooks): block case-variant secrets, secret reads, and shell escapes (#17)`
+  - `8971f44 feat(v0.3): lock D9 architecture & implement Phase 3A native hook dispatcher`
+- **Files Touched:**
+  - `Cargo.lock`
+  - `crates/bellhop-cli/Cargo.toml`
+  - `crates/bellhop-cli/build.rs`
+  - `crates/bellhop-cli/src/delegation.rs`
+  - `crates/bellhop-cli/src/hooks.rs`
+  - `crates/bellhop-cli/src/main.rs`
+  - `crates/bellhop-cli/src/mcp.rs`
+  - `crates/bellhop-cli/src/phase3c.rs`
+  - `crates/bellhop-cli/tests/cli_smoke.rs`
+  - `crates/bellhop-cli/tests/v3_hooks.rs`
+  - `crates/bellhop-cli/tests/v3_phase3c.rs`
+  - `crates/bellhop-core/src/advise.rs`
+  - `crates/bellhop-core/src/config.rs`
+  - `crates/bellhop-core/src/doctor.rs`
+  - `crates/bellhop-core/src/firewall.rs`
+  - `crates/bellhop-core/src/git.rs`
+  - `crates/bellhop-core/src/global_config.rs`
+  - `crates/bellhop-core/src/handoff.rs`
+  - `crates/bellhop-core/src/hooks/guard.rs`
+  - `crates/bellhop-core/src/hooks/install.rs`
+  - `crates/bellhop-core/src/hooks/mod.rs`
+  - `crates/bellhop-core/src/hooks/policy.rs`
+  - `crates/bellhop-core/src/lib.rs`
+  - `crates/bellhop-core/src/loadout.rs`
+  - `crates/bellhop-core/src/perks.rs`
+  - `crates/bellhop-core/src/providers/cli_adapters.rs`
+  - `crates/bellhop-core/src/providers/local_http.rs`
+  - `crates/bellhop-core/src/providers/mod.rs`
+  - `crates/bellhop-core/src/review.rs`
+  - `crates/bellhop-core/src/test_normalizer/mod.rs`
+  - `crates/bellhop-core/src/test_normalizer/parsers.rs`
+  - `crates/bellhop-core/src/test_normalizer/runners.rs`
+  - `crates/bellhop-core/src/verify/checks.rs`
+  - `crates/bellhop-core/src/verify/mod.rs`
+  - `crates/bellhop-core/src/verify/output.rs`
+  - `crates/bellhop-core/src/waste.rs`
+  - `crates/bellhop-core/tests/verify_gate_regression.rs`
+  - `docs/DECISIONS.md`
+  - `docs/OPEN_QUESTIONS.md`
+  - `docs/QUOTA_VISIBILITY_RESEARCH.md`
+- **Rejected Alternatives:**
+  - Shell-script hook wrappers
+  - Windows symlinks for loadout packages
+  - chrono crate dependency (RUSTSEC-2026-0543)
