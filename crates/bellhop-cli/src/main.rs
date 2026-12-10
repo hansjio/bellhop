@@ -167,6 +167,9 @@ enum Commands {
     },
     /// Show configured user role assignments (`lead`, `builder`, `fast_helper`, `blind_reviewer`, `rescue`).
     Roles {
+        /// Show resolved model and effort for each assigned provider.
+        #[arg(long)]
+        resolved: bool,
         #[arg(long)]
         json: bool,
     },
@@ -188,7 +191,10 @@ enum Commands {
         scope: CliScope,
         #[arg(long)]
         model: Option<String>,
-        #[arg(long, default_value_t = 300)]
+        /// Base branch or ref for new worktrees (useful for continuing an existing task branch).
+        #[arg(long)]
+        from_branch: Option<String>,
+        #[arg(long, default_value_t = 1800)]
         timeout: u64,
         #[arg(long, default_value = ".")]
         repo: PathBuf,
@@ -228,15 +234,23 @@ enum Commands {
 
 #[derive(Debug, Subcommand)]
 enum TrustAction {
+    /// Check if a command is SHA-256 approved for a repo (e.g. `bellhop-ai trust check "pytest"` or `--from-config`).
     Check {
-        command: String,
+        command: Option<String>,
+        /// Read `test_command` from `<repo>/.bellhop.toml` instead of passing `<COMMAND>`.
+        #[arg(long)]
+        from_config: bool,
         #[arg(long, default_value = ".")]
         repo: PathBuf,
         #[arg(long)]
         json: bool,
     },
+    /// Approve a command (or `.bellhop.toml` `test_command` with `--from-config`) for Workspace Trust.
     Approve {
-        command: String,
+        command: Option<String>,
+        /// Read `test_command` from `<repo>/.bellhop.toml` instead of passing `<COMMAND>`.
+        #[arg(long)]
+        from_config: bool,
         #[arg(long, default_value = ".")]
         repo: PathBuf,
         #[arg(long)]
@@ -429,7 +443,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             no_probe,
             json,
         } => delegation::cmd_providers(detect, no_probe, json),
-        Commands::Roles { json } => delegation::cmd_roles(json),
+        Commands::Roles { resolved, json } => delegation::cmd_roles(resolved, json),
         Commands::Worktree { action } => delegation::cmd_worktree(action),
         Commands::Delegate {
             task_id,
@@ -438,11 +452,21 @@ fn run(cli: Cli) -> Result<ExitCode> {
             provider,
             scope,
             model,
+            from_branch,
             timeout,
             repo,
             json,
         } => delegation::cmd_delegate(
-            task_id, prompt, role, provider, scope, model, timeout, repo, json,
+            task_id,
+            prompt,
+            role,
+            provider,
+            scope,
+            model,
+            from_branch,
+            timeout,
+            repo,
+            json,
         ),
         Commands::Review {
             repo,
@@ -481,6 +505,13 @@ fn cmd_init(
         anstream::println!("Initialized {}", report.config_path.display());
         if !report.inferred_test_command.is_empty() {
             anstream::println!("  test_command: {}", report.inferred_test_command);
+            if report.inferred_test_command.contains(".venv/")
+                || report.inferred_test_command.contains("venv/")
+            {
+                anstream::println!(
+                    "  tip: confirm this is the interpreter your real tests use (override with --test-command)."
+                );
+            }
         }
         if !report.instructions.agents_md.is_empty() {
             anstream::println!(
@@ -704,15 +735,41 @@ pub(crate) fn ring_tty_chime(json: bool) {
     }
 }
 
+fn resolve_trust_command(
+    repo: &std::path::Path,
+    command: Option<String>,
+    from_config: bool,
+) -> Result<String> {
+    if from_config {
+        let loaded = bellhop_core::config::ProjectConfig::load_from_repo(repo)?;
+        let cmd = loaded.config.test_command.trim().to_string();
+        if cmd.is_empty() {
+            return Err(BellhopError::Config(
+                "No `test_command` configured in `.bellhop.toml`.".into(),
+            ));
+        }
+        return Ok(cmd);
+    }
+    match command {
+        Some(cmd) if !cmd.trim().is_empty() => Ok(cmd),
+        _ => Err(BellhopError::Config(
+            "Pass `<COMMAND>` (e.g. `bellhop-ai trust check \"cargo test\"`) or `--from-config`."
+                .into(),
+        )),
+    }
+}
+
 fn run_trust(action: TrustAction) -> Result<ExitCode> {
     let store = ApprovalStore::default_store()?;
     match action {
         TrustAction::Check {
             command,
+            from_config,
             repo,
             json,
         } => {
-            let status = store.check(&repo, &command)?;
+            let cmd = resolve_trust_command(&repo, command, from_config)?;
+            let status = store.check(&repo, &cmd)?;
             if json {
                 let payload = serde_json::json!({
                     "approved": status.approved,
@@ -739,10 +796,12 @@ fn run_trust(action: TrustAction) -> Result<ExitCode> {
         }
         TrustAction::Approve {
             command,
+            from_config,
             repo,
             json,
         } => {
-            let rec = store.approve(&repo, &command)?;
+            let cmd = resolve_trust_command(&repo, command, from_config)?;
+            let rec = store.approve(&repo, &cmd)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&rec).unwrap());
             } else {

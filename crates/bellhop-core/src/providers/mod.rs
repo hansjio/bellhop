@@ -34,6 +34,8 @@ pub struct ProviderRequest {
 pub struct ProviderResult {
     pub provider: String,
     pub kind: ProviderKind,
+    pub model: String,
+    pub effort: String,
     pub scope: WorkerScope,
     pub billing_audit: String,
     pub quota_remaining: String,
@@ -91,9 +93,19 @@ pub fn run_provider(
         WorkerSignal::ExecutionError { detail } => format!("execution_error: {detail}"),
     };
 
+    let resolved_model = req
+        .model_override
+        .as_deref()
+        .filter(|m| !m.trim().is_empty())
+        .unwrap_or(entry.model.trim());
+    let model_label = resolved_label(resolved_model);
+    let effort_label = resolved_label(&entry.effort);
+
     Ok(ProviderResult {
         provider: name.to_string(),
         kind: entry.kind,
+        model: model_label,
+        effort: effort_label,
         scope: req.scope,
         billing_audit: audit.overage_status,
         quota_remaining: entry.quota_remaining.clone(),
@@ -104,6 +116,15 @@ pub fn run_provider(
         output: out.stdout,
         stderr: out.stderr,
     })
+}
+
+fn resolved_label(val: &str) -> String {
+    let trimmed = val.trim();
+    if trimmed.is_empty() {
+        "<cli-default>".to_string()
+    } else {
+        trimmed.to_string()
+    }
 }
 
 /// Resolve an executable on `PATH` (handling Windows `.exe`/`.cmd`/`.bat` shims).

@@ -182,19 +182,34 @@ fn scan_html_comments(rel_path: &str, text: &str, out: &mut Vec<UnicodeFinding>)
     let mut search_from = 0usize;
     while let Some(rel_start) = text[search_from..].find("<!--") {
         let start = search_from + rel_start;
-        let line = 1 + text[..start].bytes().filter(|&b| b == b'\n').count();
-        let line_start = text[..start].rfind('\n').map_or(0, |i| i + 1);
-        let col = text[line_start..start].chars().count() + 1;
-        out.push(UnicodeFinding {
-            file: rel_path.to_string(),
-            line,
-            column: col,
-            codepoint: "<!--".to_string(),
-            category: UnicodeCategory::HiddenHtmlComment,
-            description: "HTML comment in rules file (inspect for hidden instructions)".to_string(),
-        });
+        if !is_framework_generator_marker(&text[start..]) {
+            let line = 1 + text[..start].bytes().filter(|&b| b == b'\n').count();
+            let line_start = text[..start].rfind('\n').map_or(0, |i| i + 1);
+            let col = text[line_start..start].chars().count() + 1;
+            out.push(UnicodeFinding {
+                file: rel_path.to_string(),
+                line,
+                column: col,
+                codepoint: "<!--".to_string(),
+                category: UnicodeCategory::HiddenHtmlComment,
+                description: "HTML comment in rules file (inspect for hidden instructions)"
+                    .to_string(),
+            });
+        }
         search_from = start + 4;
     }
+}
+
+fn is_framework_generator_marker(comment_slice: &str) -> bool {
+    let Some(end_rel) = comment_slice.find("-->") else {
+        return false;
+    };
+    let inner = comment_slice[4..end_rel].trim();
+    if inner.is_empty() || inner.len() > 120 || inner.contains('\n') || inner.contains('\r') {
+        return false;
+    }
+    let upper = inner.to_ascii_uppercase();
+    upper.starts_with("BEGIN:") || upper.starts_with("END:")
 }
 
 #[cfg(test)]
@@ -215,7 +230,7 @@ mod tests {
 
     #[test]
     fn allows_leading_bom_and_flags_html_comment_as_advisory() {
-        let text = "\u{FEFF}# Agents\n<!-- hidden directive -->\n";
+        let text = "\u{FEFF}# Agents\n<!-- BEGIN:nextjs-agent-rules -->\n<!-- END:nextjs-agent-rules -->\n<!-- hidden directive -->\n";
         let findings = scan_text("AGENTS.md", text);
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].category, UnicodeCategory::HiddenHtmlComment);

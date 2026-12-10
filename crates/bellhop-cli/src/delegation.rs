@@ -127,17 +127,73 @@ pub fn cmd_providers(detect: bool, no_probe: bool, json: bool) -> Result<ExitCod
     Ok(ExitCode::SUCCESS)
 }
 
-pub fn cmd_roles(json: bool) -> Result<ExitCode> {
+pub fn cmd_roles(resolved: bool, json: bool) -> Result<ExitCode> {
     let (_, loaded) = GlobalConfig::load_or_default(None)?;
+    let cfg = &loaded.config;
+    if !resolved {
+        if json {
+            println!("{}", serde_json::to_string_pretty(&cfg.roles).unwrap());
+        } else {
+            let r = &cfg.roles;
+            anstream::println!("lead: {:?}", r.lead);
+            anstream::println!("builder: {:?}", r.builder);
+            anstream::println!("fast_helper: {:?}", r.fast_helper);
+            anstream::println!("blind_reviewer: {:?}", r.blind_reviewer);
+            anstream::println!("rescue: {:?}", r.rescue);
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let resolve_list = |names: &[String]| -> Vec<serde_json::Value> {
+        names
+            .iter()
+            .map(|name| match cfg.providers.get(name) {
+                Some(p) => serde_json::json!({
+                    "provider": name,
+                    "kind": p.kind,
+                    "model": if p.model.trim().is_empty() { "<cli-default>" } else { p.model.trim() },
+                    "effort": if p.effort.trim().is_empty() { "<cli-default>" } else { p.effort.trim() },
+                    "enabled": p.enabled,
+                }),
+                None => serde_json::json!({
+                    "provider": name,
+                    "missing": true,
+                }),
+            })
+            .collect()
+    };
+
+    let resolved_map = serde_json::json!({
+        "lead": resolve_list(&cfg.roles.lead),
+        "builder": resolve_list(&cfg.roles.builder),
+        "fast_helper": resolve_list(&cfg.roles.fast_helper),
+        "blind_reviewer": resolve_list(&cfg.roles.blind_reviewer),
+        "rescue": resolve_list(&cfg.roles.rescue),
+    });
+
     if json {
-        println!("{}", serde_json::to_string_pretty(&loaded.config.roles).unwrap());
+        println!("{}", serde_json::to_string_pretty(&resolved_map).unwrap());
     } else {
-        let r = &loaded.config.roles;
-        anstream::println!("lead: {:?}", r.lead);
-        anstream::println!("builder: {:?}", r.builder);
-        anstream::println!("fast_helper: {:?}", r.fast_helper);
-        anstream::println!("blind_reviewer: {:?}", r.blind_reviewer);
-        anstream::println!("rescue: {:?}", r.rescue);
+        for (role_name, list) in [
+            ("lead", &cfg.roles.lead),
+            ("builder", &cfg.roles.builder),
+            ("fast_helper", &cfg.roles.fast_helper),
+            ("blind_reviewer", &cfg.roles.blind_reviewer),
+            ("rescue", &cfg.roles.rescue),
+        ] {
+            let formatted: Vec<String> = list
+                .iter()
+                .map(|name| match cfg.providers.get(name) {
+                    Some(p) => {
+                        let m = if p.model.trim().is_empty() { "<cli-default>" } else { p.model.trim() };
+                        let e = if p.effort.trim().is_empty() { "<cli-default>" } else { p.effort.trim() };
+                        format!("{name} ({:?}, model={m}, effort={e})", p.kind)
+                    }
+                    None => format!("{name} (missing)"),
+                })
+                .collect();
+            anstream::println!("{role_name}: [{}]", formatted.join(", "));
+        }
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -219,6 +275,7 @@ pub fn cmd_delegate(
     provider_override: Option<String>,
     scope: CliScope,
     model: Option<String>,
+    from_branch: Option<String>,
     timeout: u64,
     repo: PathBuf,
     json: bool,
@@ -226,7 +283,7 @@ pub fn cmd_delegate(
     let (_, loaded) = GlobalConfig::load_or_default(None)?;
     let cfg = loaded.config;
     let mgr = WorktreeManager::discover(&repo)?;
-    let wt = mgr.create(&task_id, None)?;
+    let wt = mgr.create(&task_id, from_branch.as_deref())?;
 
     let role_kind = match role {
         CliRole::Lead => RoleKind::Lead,
@@ -280,10 +337,12 @@ pub fn cmd_delegate(
         println!("{}", serde_json::to_string_pretty(&payload).unwrap());
     } else {
         anstream::println!(
-            "Delegated {} -> {} ({:?}, billing={}, signal={})",
+            "Delegated {} -> {} ({:?}, model={}, effort={}, billing={}, signal={})",
             task_id,
             res.provider,
             res.scope,
+            res.model,
+            res.effort,
             res.billing_audit,
             res.signal
         );

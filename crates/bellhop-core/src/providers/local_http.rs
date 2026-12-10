@@ -118,9 +118,17 @@ pub fn run_openai_compatible(
         .unwrap_or("")
         .to_string();
 
+    let effort_label = if entry.effort.trim().is_empty() {
+        "<server-default>".to_string()
+    } else {
+        entry.effort.trim().to_string()
+    };
+
     Ok(ProviderResult {
         provider: name.to_string(),
         kind: entry.kind,
+        model: model.to_string(),
+        effort: effort_label,
         scope: req.scope,
         billing_audit: audit.overage_status.clone(),
         quota_remaining: entry.quota_remaining.clone(),
