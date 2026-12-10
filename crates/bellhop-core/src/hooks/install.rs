@@ -189,7 +189,7 @@ fn desired_hooks_for_harness(harness: HookHarness, bin: &str) -> Vec<(&'static s
             (
                 "PreToolUse",
                 json!({
-                    "matcher": "Edit|Write|MultiEdit|NotebookEdit",
+                    "matcher": "Edit|Write|MultiEdit|NotebookEdit|Read|Bash",
                     "hooks": [{ "type": "command", "command": format!("{bin} hook {h} pre-tool-use") }]
                 }),
             ),
@@ -217,7 +217,7 @@ fn desired_hooks_for_harness(harness: HookHarness, bin: &str) -> Vec<(&'static s
             (
                 "PreToolUse",
                 json!({
-                    "matcher": "Edit|Write|MultiEdit",
+                    "matcher": "Edit|Write|MultiEdit|Read|Bash|Shell",
                     "hooks": [{ "type": "command", "command": format!("{bin} hook {h} pre-tool-use") }]
                 }),
             ),

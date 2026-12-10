@@ -94,6 +94,40 @@ fn cli_hook_blocks_protected_edits_for_claude_codex_and_agy() {
 }
 
 #[test]
+fn cli_hook_blocks_case_variant_secrets_secret_reads_and_shell_escapes() {
+    let repo = init_git_repo();
+    let repo_str = repo.path().to_string_lossy().into_owned();
+
+    for deny_payload in [
+        r#"{"tool_name":"Edit","tool_input":{"file_path":".ENV"}}"#,
+        r#"{"tool_name":"Read","tool_input":{"file_path":".env"}}"#,
+        r#"{"tool_name":"Bash","tool_input":{"command":"cat .env"}}"#,
+        r#"{"tool_name":"Bash","tool_input":{"command":"echo X=1 >> .env"}}"#,
+    ] {
+        let out = run_hook_stdin(&["hook", "claude", "pre-tool-use", "--repo", &repo_str], deny_payload);
+        assert!(out.status.success());
+        let val: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            val["hookSpecificOutput"]["permissionDecision"], "deny",
+            "expected deny for payload {deny_payload}"
+        );
+    }
+
+    for allow_payload in [
+        r#"{"tool_name":"Read","tool_input":{"file_path":".env.example"}}"#,
+        r#"{"tool_name":"Read","tool_input":{"file_path":"AGENTS.md"}}"#,
+        r#"{"tool_name":"Bash","tool_input":{"command":"cat AGENTS.md"}}"#,
+    ] {
+        let out = run_hook_stdin(&["hook", "claude", "pre-tool-use", "--repo", &repo_str], allow_payload);
+        assert!(out.status.success());
+        assert!(
+            String::from_utf8_lossy(&out.stdout).trim().is_empty(),
+            "expected allow for payload {allow_payload}"
+        );
+    }
+}
+
+#[test]
 fn cli_hook_codex_stop_respects_worker_lock_and_two_block_cap() {
     let repo = init_git_repo();
     let repo_str = repo.path().to_string_lossy().into_owned();

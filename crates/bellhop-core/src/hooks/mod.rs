@@ -5,10 +5,10 @@
 
 pub mod guard;
 pub mod install;
+pub mod policy;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use globset::{Glob, GlobSetBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -182,24 +182,35 @@ fn handle_pre_tool_use(
     payload: &Value,
     target_paths: &[String],
 ) -> Result<HookOutcome> {
+    let secret_hits: Vec<String> = target_paths
+        .iter()
+        .filter(|raw| policy::is_secret_path(raw))
+        .cloned()
+        .collect();
+    if !secret_hits.is_empty() {
+        let reason = format!(
+            "Bellhop blocked access to secret file(s): {}",
+            secret_hits.join(", ")
+        );
+        return Ok(block_pre_tool_outcome(harness, event, reason));
+    }
+
+    let cfg = ProjectConfig::load_from_repo(repo_root)?.config;
+    let globset = policy::build_protected_globset(&cfg.protected_paths)?;
+
+    if let Some(cmd) = policy::extract_shell_command(payload)
+        && let Some(reason) = policy::check_shell_command(&cmd, repo_root, &globset)
+    {
+        return Ok(block_pre_tool_outcome(harness, event, reason));
+    }
+
     if is_read_only_tool(payload) || target_paths.is_empty() {
         return Ok(HookOutcome::allow_noop(None));
     }
 
-    let cfg = ProjectConfig::load_from_repo(repo_root)?.config;
-    let mut builder = GlobSetBuilder::new();
-    for pat in &cfg.protected_paths {
-        if let Ok(glob) = Glob::new(pat) {
-            builder.add(glob);
-        }
-    }
-    let globset = builder
-        .build()
-        .map_err(|e| BellhopError::Config(format!("Invalid protected_paths glob: {e}")))?;
-
     let mut matched = Vec::new();
     for raw in target_paths {
-        if let Some(rel) = normalize_repo_relative(repo_root, raw)
+        if let Some(rel) = policy::normalize_repo_relative(repo_root, raw)
             && !globset.matches(&rel).is_empty()
             && !matched.contains(&rel)
         {
@@ -215,6 +226,10 @@ fn handle_pre_tool_use(
         "Bellhop blocked edit to protected path(s): {}",
         matched.join(", ")
     );
+    Ok(block_pre_tool_outcome(harness, event, reason))
+}
+
+fn block_pre_tool_outcome(harness: HookHarness, event: HookEvent, reason: String) -> HookOutcome {
     match harness {
         HookHarness::Claude => {
             let event_name = match event {
@@ -229,37 +244,37 @@ fn handle_pre_tool_use(
                 }
             }))
             .unwrap();
-            Ok(HookOutcome {
+            HookOutcome {
                 exit_code: 0,
                 stdout: Some(stdout),
                 stderr: None,
                 blocked: true,
                 reason: Some(reason),
                 skipped_reason: None,
-            })
+            }
         }
-        HookHarness::Codex => Ok(HookOutcome {
+        HookHarness::Codex => HookOutcome {
             exit_code: 2,
             stdout: None,
             stderr: Some(reason.clone()),
             blocked: true,
             reason: Some(reason),
             skipped_reason: None,
-        }),
+        },
         HookHarness::Agy => {
             let stdout = serde_json::to_string(&json!({
                 "decision": "block",
                 "reason": reason,
             }))
             .unwrap();
-            Ok(HookOutcome {
+            HookOutcome {
                 exit_code: 0,
                 stdout: Some(stdout),
                 stderr: None,
                 blocked: true,
                 reason: Some(reason),
                 skipped_reason: None,
-            })
+            }
         }
     }
 }
@@ -466,52 +481,6 @@ fn extract_target_paths(payload: &Value) -> Vec<String> {
     out
 }
 
-fn normalize_repo_relative(repo_root: &Path, raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let path = Path::new(trimmed);
-    if !path.is_absolute() {
-        return Some(trimmed.replace('\\', "/").trim_start_matches("./").to_string());
-    }
-
-    let root_norm = dunce::canonicalize(repo_root)
-        .unwrap_or_else(|_| repo_root.to_path_buf())
-        .to_string_lossy()
-        .replace('\\', "/");
-    let target_norm = dunce::canonicalize(path)
-        .unwrap_or_else(|_| PathBuf::from(trimmed))
-        .to_string_lossy()
-        .replace('\\', "/");
-
-    #[cfg(windows)]
-    let rel = {
-        let root_cmp = root_norm.trim_end_matches('/').to_ascii_lowercase();
-        let target_cmp = target_norm.to_ascii_lowercase();
-        if target_cmp == root_cmp {
-            Some(String::new())
-        } else if target_cmp.starts_with(&format!("{root_cmp}/")) {
-            Some(target_norm[root_cmp.len() + 1..].to_string())
-        } else {
-            None
-        }
-    };
-    #[cfg(not(windows))]
-    let rel = {
-        let root_cmp = root_norm.trim_end_matches('/');
-        if target_norm == root_cmp {
-            Some(String::new())
-        } else {
-            target_norm
-                .strip_prefix(&format!("{root_cmp}/"))
-                .map(str::to_string)
-        }
-    };
-
-    rel.filter(|s| !s.is_empty())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -572,10 +541,25 @@ mod tests {
         let parsed_agy: Value = serde_json::from_str(agy.stdout.as_deref().unwrap()).unwrap();
         assert_eq!(parsed_agy["decision"], "block");
 
-        // Read-only tools must not be blocked on AGENTS.md.
+        // Read-only tools must not be blocked on AGENTS.md, but MUST be blocked on secrets.
         let read_payload = r#"{"tool_name":"Read","tool_input":{"file_path":"AGENTS.md"}}"#;
         let allowed = dispatch_hook(HookHarness::Claude, HookEvent::PreToolUse, read_payload, Some(repo.path()));
         assert!(!allowed.blocked);
+
+        let read_env = r#"{"tool_name":"Read","tool_input":{"file_path":".env"}}"#;
+        assert!(dispatch_hook(HookHarness::Claude, HookEvent::PreToolUse, read_env, Some(repo.path())).blocked);
+
+        let read_example = r#"{"tool_name":"Read","tool_input":{"file_path":".env.example"}}"#;
+        assert!(!dispatch_hook(HookHarness::Claude, HookEvent::PreToolUse, read_example, Some(repo.path())).blocked);
+
+        let upper_env = r#"{"tool_name":"Edit","tool_input":{"file_path":".ENV"}}"#;
+        assert!(dispatch_hook(HookHarness::Claude, HookEvent::PreToolUse, upper_env, Some(repo.path())).blocked);
+
+        let bash_cat = r#"{"tool_name":"Bash","tool_input":{"command":"cat .env"}}"#;
+        assert!(dispatch_hook(HookHarness::Claude, HookEvent::PreToolUse, bash_cat, Some(repo.path())).blocked);
+
+        let bash_write = r#"{"tool_name":"Bash","tool_input":{"command":"echo X=1 >> .env"}}"#;
+        assert!(dispatch_hook(HookHarness::Claude, HookEvent::PreToolUse, bash_write, Some(repo.path())).blocked);
     }
 
     #[test]
