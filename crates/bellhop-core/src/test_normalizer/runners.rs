@@ -391,11 +391,11 @@ fn build_receipt(
         skipped: counts.skipped,
         probe_verified,
         banned_flags: Vec::new(),
-        raw_excerpt: excerpt_output(out),
+        raw_excerpt: excerpt_output(out, &counts),
     }
 }
 
-fn excerpt_output(out: &ProcessOutput) -> String {
+fn excerpt_output(out: &ProcessOutput, counts: &NormalizedCounts) -> String {
     let combined = if out.stderr.trim().is_empty() {
         out.stdout.clone()
     } else if out.stdout.trim().is_empty() {
@@ -404,9 +404,78 @@ fn excerpt_output(out: &ProcessOutput) -> String {
         format!("{}\n{}", out.stdout.trim_end(), out.stderr.trim_end())
     };
     let lines: Vec<&str> = combined.lines().collect();
+    let is_setup_failure =
+        out.exit_code != 0 && counts.errors > 0 && counts.passed == 0 && counts.failed == 0;
+    if is_setup_failure {
+        if let Some(idx) = lines.iter().position(|line| {
+            let trimmed = line.trim_start();
+            trimmed.starts_with("E   ")
+                || trimmed.starts_with("Traceback (most recent call last):")
+                || trimmed.contains("FileNotFoundError")
+                || trimmed.contains("ModuleNotFoundError")
+                || trimmed.contains("ImportError")
+                || trimmed.contains("PermissionError")
+                || trimmed.contains("OSError")
+                || trimmed.contains("INTERNALERROR")
+        }) {
+            let start = idx.saturating_sub(6);
+            let end = (idx + 14).min(lines.len());
+            return lines[start..end].join("\n").trim().to_string();
+        }
+        if lines.len() > 20 {
+            let mut head_tail = lines[..10].to_vec();
+            head_tail.push("... (omitted) ...");
+            head_tail.extend_from_slice(&lines[lines.len() - 10..]);
+            return head_tail.join("\n").trim().to_string();
+        }
+    }
     if lines.len() <= 20 {
         combined.trim().to_string()
     } else {
         lines[lines.len() - 20..].join("\n")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn setup_failure_excerpt_surfaces_first_traceback_over_error_tail() {
+        let mut stdout = String::from(
+            "=================================== ERRORS ====================================\n\
+             _______________________ ERROR at setup of test_first __________________________\n\
+             Traceback (most recent call last):\n\
+             pathlib.py:1311: in mkdir\n\
+             E   FileNotFoundError: [WinError 3] The system cannot find the path specified: '.tmp\\\\pt_bellhop'\n\
+             =========================== short test summary info ===========================\n",
+        );
+        for i in 0..50 {
+            stdout.push_str(&format!("ERROR tests/test_unit.py::test_case_{i}\n"));
+        }
+        let out = ProcessOutput {
+            argv: vec!["pytest".into()],
+            exit_code: 1,
+            stdout,
+            stderr: String::new(),
+            timed_out: false,
+            duration_ms: 100,
+        };
+        let counts = NormalizedCounts {
+            total: 50,
+            passed: 0,
+            failed: 0,
+            errors: 50,
+            skipped: 0,
+        };
+        let excerpt = excerpt_output(&out, &counts);
+        assert!(
+            excerpt.contains("FileNotFoundError"),
+            "expected FileNotFoundError in excerpt: {excerpt}"
+        );
+        assert!(
+            !excerpt.contains("test_case_49"),
+            "expected first traceback rather than tail of 50 errors: {excerpt}"
+        );
     }
 }

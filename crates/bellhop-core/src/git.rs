@@ -180,6 +180,49 @@ impl GitRunner {
         Ok(out.status_code == 0)
     }
 
+    /// Infer a default base branch ref from `origin/HEAD`, upstream tracking `@{u}`,
+    /// or `init.defaultBranch`, returning the first ref that resolves locally.
+    pub fn infer_default_base_ref(&self) -> Option<String> {
+        let origin_head = self.run_raw(&["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]);
+        if let Ok(out) = origin_head
+            && out.status_code == 0
+        {
+            let full = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let short = full.strip_prefix("refs/remotes/").unwrap_or(&full);
+            if !short.is_empty() && self.resolve_ref(short).is_ok() {
+                return Some(short.to_string());
+            }
+        }
+
+        let upstream = self.run_raw(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
+        if let Ok(out) = upstream
+            && out.status_code == 0
+        {
+            let up = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !up.is_empty() && up != "@{u}" && self.resolve_ref(&up).is_ok() {
+                return Some(up);
+            }
+        }
+
+        let default_branch = self.run_raw(&["config", "--get", "init.defaultBranch"]);
+        if let Ok(out) = default_branch
+            && out.status_code == 0
+        {
+            let branch = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !branch.is_empty() {
+                let origin_candidate = format!("origin/{branch}");
+                if self.resolve_ref(&origin_candidate).is_ok() {
+                    return Some(origin_candidate);
+                }
+                if self.resolve_ref(&branch).is_ok() {
+                    return Some(branch);
+                }
+            }
+        }
+
+        None
+    }
+
     /// Parse `git status --porcelain=v2 -z --untracked-files=all`.
     pub fn status_porcelain_v2_z(&self) -> Result<Vec<StatusEntry>> {
         let out = self.run_raw(&["status", "--porcelain=v2", "-z", "--untracked-files=all"])?;
@@ -445,5 +488,25 @@ mod tests {
 
         let changed = runner.diff_names_z(&base, &head).unwrap();
         assert_eq!(changed, vec!["second file.rs"]);
+    }
+
+    #[test]
+    fn infer_default_base_ref_resolves_origin_head() {
+        let (_dir, runner) = init_repo();
+        let sha = runner.head_sha().unwrap();
+        runner
+            .run_checked(&["update-ref", "refs/remotes/origin/master", &sha])
+            .unwrap();
+        runner
+            .run_checked(&[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/master",
+            ])
+            .unwrap();
+        assert_eq!(
+            runner.infer_default_base_ref().as_deref(),
+            Some("origin/master")
+        );
     }
 }

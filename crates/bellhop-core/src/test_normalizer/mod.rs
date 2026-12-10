@@ -7,7 +7,7 @@
 mod parsers;
 mod runners;
 
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -307,6 +307,60 @@ pub fn inject_cache_bypass_flags(argv: &[String]) -> Vec<String> {
     out
 }
 
+/// Extract relative output/scratch paths from a `test_command` (e.g. `--basetemp`, `--junitxml`,
+/// `--outputFile`, `-o cache_dir=...`) so `--clean` worktrees can pre-create their parent dirs.
+pub fn extract_relative_output_paths(test_command: &str) -> Vec<PathBuf> {
+    let Ok(argv) = split_command_argv(test_command) else {
+        return Vec::new();
+    };
+    let mut raw_paths = Vec::new();
+    let mut i = 0usize;
+    while i < argv.len() {
+        let arg = &argv[i];
+        if let Some(val) = arg
+            .strip_prefix("--basetemp=")
+            .or_else(|| arg.strip_prefix("--junitxml="))
+            .or_else(|| arg.strip_prefix("--outputFile="))
+            .or_else(|| arg.strip_prefix("-ocache_dir="))
+            .or_else(|| arg.strip_prefix("cache_dir="))
+        {
+            raw_paths.push(val);
+        } else if matches!(arg.as_str(), "--basetemp" | "--junitxml" | "--outputFile") {
+            if let Some(next) = argv.get(i + 1) {
+                raw_paths.push(next.as_str());
+                i += 1;
+            }
+        } else if arg == "-o"
+            && let Some(next) = argv.get(i + 1)
+        {
+            if let Some(val) = next.strip_prefix("cache_dir=") {
+                raw_paths.push(val);
+            }
+            i += 1;
+        }
+        i += 1;
+    }
+
+    let mut paths = Vec::new();
+    for raw in raw_paths {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let p = PathBuf::from(trimmed);
+        if p.is_absolute()
+            || p.has_root()
+            || p.components().any(|c| matches!(c, Component::ParentDir))
+        {
+            continue;
+        }
+        if !paths.contains(&p) {
+            paths.push(p);
+        }
+    }
+    paths
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -333,6 +387,22 @@ mod tests {
 
         let nx = inject_cache_bypass_flags(&split_command_argv("npx nx test app").unwrap());
         assert!(nx.contains(&"--skip-nx-cache".to_string()));
+    }
+
+    #[test]
+    fn extracts_relative_output_paths_safely() {
+        let paths = extract_relative_output_paths(
+            ".venv/Scripts/python.exe -m pytest tests/unit --basetemp .tmp/pt_bellhop --junitxml=reports/junit.xml --outputFile build/vitest.json -o cache_dir=.cache/pytest --basetemp=/abs/path --junitxml ../escape/junit.xml",
+        );
+        assert_eq!(
+            paths,
+            vec![
+                PathBuf::from(".tmp/pt_bellhop"),
+                PathBuf::from("reports/junit.xml"),
+                PathBuf::from("build/vitest.json"),
+                PathBuf::from(".cache/pytest"),
+            ]
+        );
     }
 
     #[test]
