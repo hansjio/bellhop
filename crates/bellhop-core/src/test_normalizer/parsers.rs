@@ -220,8 +220,10 @@ pub fn parse_go_test_ndjson(stdout: &str) -> Result<NormalizedCounts> {
 }
 
 /// Parse `cargo test` standard output summary lines across unit/integration/doc suites.
+/// Falls back to counting individual `test ... ok/FAILED/ignored` lines if killed mid-run.
 pub fn parse_cargo_test_stdout(stdout: &str) -> NormalizedCounts {
     let mut counts = NormalizedCounts::default();
+    let mut saw_summary = false;
     for line in stdout.lines() {
         let trimmed = line.trim();
         if !trimmed.starts_with("test result:") {
@@ -230,6 +232,7 @@ pub fn parse_cargo_test_stdout(stdout: &str) -> NormalizedCounts {
         let Some(after_dot) = trimmed.split('.').nth(1) else {
             continue;
         };
+        saw_summary = true;
         let mut passed = 0usize;
         let mut failed = 0usize;
         let mut ignored = 0usize;
@@ -251,7 +254,128 @@ pub fn parse_cargo_test_stdout(stdout: &str) -> NormalizedCounts {
         counts.skipped += ignored;
         counts.total += passed + failed + ignored;
     }
+
+    if !saw_summary {
+        for line in stdout.lines() {
+            let trimmed = line.trim();
+            if !trimmed.starts_with("test ") {
+                continue;
+            }
+            if trimmed.ends_with("... ok") {
+                counts.passed += 1;
+                counts.total += 1;
+            } else if trimmed.ends_with("... FAILED") {
+                counts.failed += 1;
+                counts.total += 1;
+            } else if trimmed.ends_with("... ignored") {
+                counts.skipped += 1;
+                counts.total += 1;
+            }
+        }
+    }
     counts
+}
+
+/// Extract partial pytest progress counts from stdout when a run is killed or timed out
+/// before JUnit XML or session-finish probe output is written.
+pub fn parse_pytest_progress_stdout(stdout: &str) -> NormalizedCounts {
+    let mut counts = NormalizedCounts::default();
+    let mut collected = 0usize;
+
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(n) = parse_pytest_collected_line(trimmed) {
+            collected = collected.max(n);
+            continue;
+        }
+        if let Some(status) = parse_pytest_verbose_status(trimmed) {
+            match status {
+                TestCaseOutcome::Passed => counts.passed += 1,
+                TestCaseOutcome::Failed => counts.failed += 1,
+                TestCaseOutcome::Error => counts.errors += 1,
+                TestCaseOutcome::Skipped => counts.skipped += 1,
+            }
+            continue;
+        }
+        if let Some(dots) = extract_pytest_progress_chars(trimmed) {
+            for ch in dots.chars() {
+                match ch {
+                    '.' => counts.passed += 1,
+                    'F' => counts.failed += 1,
+                    'E' => counts.errors += 1,
+                    's' | 'x' | 'X' => counts.skipped += 1,
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    let executed = counts.passed + counts.failed + counts.errors + counts.skipped;
+    counts.total = collected.max(executed);
+    counts
+}
+
+fn parse_pytest_collected_line(trimmed: &str) -> Option<usize> {
+    let rest = trimmed.strip_prefix("collected ")?;
+    let num_str = rest.split_whitespace().next()?;
+    num_str.parse::<usize>().ok()
+}
+
+fn parse_pytest_verbose_status(trimmed: &str) -> Option<TestCaseOutcome> {
+    if !(trimmed.contains("::") && (trimmed.contains(" PASSED") || trimmed.contains(" FAILED") || trimmed.contains(" ERROR") || trimmed.contains(" SKIPPED"))) {
+        return None;
+    }
+    let without_pct = if let Some(idx) = trimmed.rfind('[')
+        && trimmed.ends_with(']')
+    {
+        trimmed[..idx].trim()
+    } else {
+        trimmed
+    };
+    let last = without_pct.split_whitespace().next_back()?;
+    match last {
+        "PASSED" => Some(TestCaseOutcome::Passed),
+        "FAILED" => Some(TestCaseOutcome::Failed),
+        "ERROR" => Some(TestCaseOutcome::Error),
+        "SKIPPED" => Some(TestCaseOutcome::Skipped),
+        _ => None,
+    }
+}
+
+fn extract_pytest_progress_chars(trimmed: &str) -> Option<&str> {
+    let candidate = if let Some(idx) = trimmed.rfind('[')
+        && (trimmed.ends_with('%') || trimmed.ends_with(']'))
+    {
+        let inner = trimmed.get(idx + 1..trimmed.len().saturating_sub(1))?.trim();
+        if trimmed.ends_with(']') && inner.ends_with('%') {
+            trimmed[..idx].trim()
+        } else {
+            trimmed
+        }
+    } else {
+        trimmed
+    };
+
+    // Either `<file.py> ....F` or standalone `....F`
+    let token = if let Some((_, rhs)) = candidate.rsplit_once(char::is_whitespace) {
+        let lhs = candidate[..candidate.len() - rhs.len()].trim();
+        if lhs.contains(".py") || lhs.contains('/') || lhs.contains('\\') {
+            rhs
+        } else {
+            return None;
+        }
+    } else {
+        candidate
+    };
+
+    if !token.is_empty() && token.chars().all(|c| matches!(c, '.' | 'F' | 'E' | 's' | 'x' | 'X')) {
+        Some(token)
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -307,5 +431,42 @@ test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out
 ";
         let cc = parse_cargo_test_stdout(cargo_out);
         assert_eq!((cc.total, cc.passed, cc.failed, cc.skipped), (16, 15, 0, 1));
+
+        let cargo_partial = "
+test tests::a ... ok
+test tests::b ... FAILED
+test tests::c ... ignored
+";
+        let cp = parse_cargo_test_stdout(cargo_partial);
+        assert_eq!((cp.total, cp.passed, cp.failed, cp.skipped), (3, 1, 1, 1));
+    }
+
+    #[test]
+    fn parses_pytest_partial_progress_from_killed_stdout() {
+        let out = "
+============================= test session starts =============================
+collected 120 items
+
+tests/test_a.py ....F.s                                                  [  5%]
+tests/test_b.py ..E
+";
+        let counts = parse_pytest_progress_stdout(out);
+        assert_eq!(counts.total, 120);
+        assert_eq!(counts.passed, 7);
+        assert_eq!(counts.failed, 1);
+        assert_eq!(counts.errors, 1);
+        assert_eq!(counts.skipped, 1);
+
+        let verbose = "
+collected 10 items
+tests/test_a.py::test_1 PASSED [ 10%]
+tests/test_a.py::test_2 FAILED [ 20%]
+tests/test_a.py::test_3 SKIPPED
+";
+        let vcounts = parse_pytest_progress_stdout(verbose);
+        assert_eq!(vcounts.total, 10);
+        assert_eq!(vcounts.passed, 1);
+        assert_eq!(vcounts.failed, 1);
+        assert_eq!(vcounts.skipped, 1);
     }
 }

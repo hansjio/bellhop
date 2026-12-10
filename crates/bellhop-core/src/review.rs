@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use crate::git::GitRunner;
 use crate::global_config::{GlobalConfig, ProviderEntry, ProviderKind, RoleKind, WorkerScope};
 use crate::preflight::ActiveSpec;
-use crate::providers::{ProviderRequest, run_provider};
+use crate::providers::{ProviderRequest, canonical_model_family, run_provider};
 use crate::verify::{VerifyOptions, VerifyReport, VerifyStatus, verify_repo};
 use crate::{BellhopError, Result};
 
@@ -208,11 +208,20 @@ pub fn strip_narratives_and_added_comments(raw_diff: &str) -> String {
     out.join("\n")
 }
 
-/// Select a reviewer preferring a different provider family from `builder_kind` when available.
+/// Select a reviewer preferring a different canonical model family from `builder_kind` / `builder_family`.
 pub fn pick_cross_family_reviewer(
     cfg: &GlobalConfig,
     builder_kind: Option<ProviderKind>,
 ) -> Result<(&str, &ProviderEntry, bool)> {
+    let builder_family = builder_kind.map(|k| canonical_model_family(k, ""));
+    pick_cross_family_reviewer_by_family(cfg, builder_family)
+}
+
+/// Select a reviewer preferring a different canonical model family (`"anthropic"`, `"openai"`, `"google"`, `"local"`).
+pub fn pick_cross_family_reviewer_by_family<'a>(
+    cfg: &'a GlobalConfig,
+    builder_family: Option<&str>,
+) -> Result<(&'a str, &'a ProviderEntry, bool)> {
     let candidates = cfg.providers_for_role(RoleKind::BlindReviewer);
     if candidates.is_empty() {
         return Err(BellhopError::Config(
@@ -221,14 +230,17 @@ pub fn pick_cross_family_reviewer(
         ));
     }
 
-    if let Some(b_kind) = builder_kind
-        && let Some((name, entry)) = candidates.iter().find(|(_, p)| p.kind != b_kind)
+    if let Some(b_fam) = builder_family
+        && let Some((name, entry)) = candidates
+            .iter()
+            .find(|(_, p)| canonical_model_family(p.kind, &p.model) != b_fam)
     {
         return Ok((*name, *entry, true));
     }
 
     let (name, entry) = candidates[0];
-    let cross_family = builder_kind.is_none_or(|b| b != entry.kind);
+    let rev_fam = canonical_model_family(entry.kind, &entry.model);
+    let cross_family = builder_family.is_none_or(|b| b != rev_fam);
     Ok((name, entry, cross_family))
 }
 
@@ -242,14 +254,37 @@ pub fn run_blind_review(
     verify_opts: &VerifyOptions,
     timeout_secs: u64,
 ) -> Result<BlindReviewResult> {
+    let builder_family = builder_kind.map(|k| canonical_model_family(k, ""));
+    run_blind_review_for_family(
+        repo_path,
+        cfg,
+        base_ref,
+        builder_family,
+        spec_override,
+        verify_opts,
+        timeout_secs,
+    )
+}
+
+/// Execute blind cross-family review against a canonical builder model family.
+pub fn run_blind_review_for_family(
+    repo_path: &Path,
+    cfg: &GlobalConfig,
+    base_ref: &str,
+    builder_family: Option<&str>,
+    spec_override: Option<&str>,
+    verify_opts: &VerifyOptions,
+    timeout_secs: u64,
+) -> Result<BlindReviewResult> {
     let (reviewer_name, reviewer_entry, cross_family_verified) =
-        pick_cross_family_reviewer(cfg, builder_kind)?;
+        pick_cross_family_reviewer_by_family(cfg, builder_family)?;
     let bundle = build_blind_review_bundle(repo_path, base_ref, spec_override, verify_opts)?;
 
     let req = ProviderRequest {
         prompt: bundle.prompt.clone(),
         scope: WorkerScope::ReadOnly,
         model_override: None,
+        effort_override: None,
         timeout_secs,
     };
     let res = run_provider(reviewer_name, reviewer_entry, &req, repo_path)?;

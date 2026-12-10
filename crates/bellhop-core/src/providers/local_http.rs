@@ -220,6 +220,7 @@ mod tests {
             prompt: "hi".into(),
             scope: WorkerScope::ReadOnly,
             model_override: None,
+            effort_override: None,
             timeout_secs: 5,
         };
         let audit = BillingAudit {

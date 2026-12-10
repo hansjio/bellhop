@@ -2,6 +2,7 @@
 
 mod delegation;
 mod hooks;
+mod mcp;
 
 use std::io::IsTerminal;
 use std::path::PathBuf;
@@ -10,15 +11,18 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand, ValueEnum};
 
 use bellhop_core::doctor::{run_doctor, run_selftest};
+use bellhop_core::git::GitRunner;
+use bellhop_core::global_config::GlobalConfig;
 use bellhop_core::handoff::{check_claims, generate_handoff, write_work_log_digest};
 use bellhop_core::init::init_repo;
 use bellhop_core::preflight::{PreflightStage, run_preflight};
 use bellhop_core::trust::ApprovalStore;
 use bellhop_core::verify::{TaskType, VerifyOptions, VerifyReport, VerifyStatus, verify_repo};
+use bellhop_core::waste::snooze_waste_warning;
 use bellhop_core::{BellhopError, Result};
 
 use delegation::{CliRole, CliScope, WorktreeAction};
-use hooks::{CliHookEvent, CliHookHarness, CliHookScope};
+use hooks::{CliHookEvent, CliHookHarness, CliHookScope, CliStopMode};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -67,6 +71,12 @@ enum Commands {
         allow_non_head: bool,
         #[arg(long)]
         allow_dirty: bool,
+        /// Verify in a fresh detached worktree so untracked local files (e.g. `.env`) do not interfere.
+        #[arg(long)]
+        clean: bool,
+        /// Verify a specific commit SHA or Git ref inside a fresh detached worktree.
+        #[arg(long = "ref")]
+        target_ref: Option<String>,
         #[arg(long)]
         ci: bool,
         #[arg(long)]
@@ -135,12 +145,15 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Audit env/API-key leaks, `.env` tracking, invisible-Unicode rules, and optional `selftest`.
+    /// Audit env/API-key leaks, `.env` tracking, invisible-Unicode rules, `W01`–`W07` waste warnings, and optional `selftest`.
     Doctor {
         #[arg(default_value = ".")]
         repo: PathBuf,
         #[arg(long)]
         selftest: bool,
+        /// Snooze a waste warning ID (e.g. `W01_FLAGSHIP_FAST_HELPER`) for the current config hash.
+        #[arg(long)]
+        snooze: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -193,6 +206,9 @@ enum Commands {
         scope: CliScope,
         #[arg(long)]
         model: Option<String>,
+        /// Explicit reasoning effort override for the delegated worker (`low|medium|high|xhigh`).
+        #[arg(long)]
+        effort: Option<String>,
         /// Base branch or ref for new worktrees (useful for continuing an existing task branch).
         #[arg(long)]
         from_branch: Option<String>,
@@ -240,6 +256,9 @@ enum Commands {
         event: CliHookEvent,
         #[arg(long)]
         repo: Option<PathBuf>,
+        /// Override Stop hook behavior (`fast` = `<1s` deterministic checks; `full` = run `test_command`).
+        #[arg(long, value_enum)]
+        stop_mode: Option<CliStopMode>,
     },
     /// Install idempotent native hook entries into `.claude/`, `.codex/`, and `.agents/`/`~/.gemini/`.
     InstallHooks {
@@ -256,6 +275,23 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Send a `<= 2 KB` repo snapshot to your designated advisor role for read-only next-step guidance.
+    Advise {
+        #[arg(long)]
+        question: String,
+        #[arg(long)]
+        provider: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long, default_value_t = 120)]
+        timeout: u64,
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run the ultra-thin 3-tool `stdio` MCP server (`delegate`, `verify`, `handoff`) for GUI hosts.
+    Mcp,
 }
 
 #[derive(Debug, Subcommand)]
@@ -325,6 +361,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
             commit,
             allow_non_head,
             allow_dirty,
+            clean,
+            target_ref,
             ci,
             strict_flaky,
             task_type,
@@ -341,6 +379,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 expected_commit: commit,
                 allow_non_head_commit: allow_non_head,
                 allow_dirty,
+                clean_worktree: clean,
+                target_ref,
+                skip_tests: false,
                 ci_mode: ci,
                 strict_flaky,
                 task_type: match task_type {
@@ -436,8 +477,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Commands::Doctor {
             repo,
             selftest,
+            snooze,
             json,
-        } => cmd_doctor(repo, selftest, json),
+        } => cmd_doctor(repo, selftest, snooze, json),
         Commands::Selftest { json } => {
             let st = run_selftest()?;
             if json {
@@ -478,6 +520,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             provider,
             scope,
             model,
+            effort,
             from_branch,
             timeout,
             repo,
@@ -489,6 +532,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             provider,
             scope,
             model,
+            effort,
             from_branch,
             timeout,
             repo,
@@ -514,7 +558,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
             harness,
             event,
             repo,
-        } => hooks::cmd_hook(harness, event, repo),
+            stop_mode,
+        } => hooks::cmd_hook(harness, event, repo, stop_mode),
         Commands::InstallHooks {
             harnesses,
             scope,
@@ -523,6 +568,15 @@ fn run(cli: Cli) -> Result<ExitCode> {
             dry_run,
             json,
         } => hooks::cmd_install_hooks(harnesses, scope, repo, binary, dry_run, json),
+        Commands::Advise {
+            question,
+            provider,
+            dry_run,
+            timeout,
+            repo,
+            json,
+        } => delegation::cmd_advise(repo, question, provider, dry_run, timeout, json),
+        Commands::Mcp => mcp::cmd_mcp(),
     }
 }
 
@@ -646,7 +700,25 @@ fn cmd_check_claims(files: Vec<String>, repo: PathBuf, json: bool) -> Result<Exi
     })
 }
 
-fn cmd_doctor(repo: PathBuf, selftest: bool, json: bool) -> Result<ExitCode> {
+fn cmd_doctor(
+    repo: PathBuf,
+    selftest: bool,
+    snooze: Option<String>,
+    json: bool,
+) -> Result<ExitCode> {
+    if let Some(warning_id) = snooze {
+        let root = GitRunner::discover(&repo)
+            .ok()
+            .map(|g| g.repo_root().to_path_buf());
+        let gcfg = GlobalConfig::load_or_default(None)
+            .ok()
+            .map(|(_, l)| l.config);
+        let path = snooze_waste_warning(&warning_id, root.as_deref(), gcfg.as_ref(), None)?;
+        if !json {
+            anstream::println!("Snoozed {warning_id} in {}", path.display());
+        }
+    }
+
     let rep = run_doctor(Some(&repo), selftest, None)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&rep).unwrap());
@@ -689,6 +761,13 @@ fn cmd_doctor(repo: PathBuf, selftest: bool, json: bool) -> Result<ExitCode> {
             );
         }
     }
+    let active_waste: Vec<_> = rep.waste_warnings.iter().filter(|w| !w.snoozed).collect();
+    if !active_waste.is_empty() {
+        anstream::println!("  waste/optimization warnings (snooze with `--snooze <ID>`):");
+        for w in active_waste {
+            anstream::println!("    - [{}] {} (hint: {})", w.id, w.message, w.hint);
+        }
+    }
     if let Some(st) = &rep.selftest {
         anstream::println!("\nSelftest ({}):", if st.passed { "PASS" } else { "FAIL" });
         for c in &st.checks {
@@ -710,27 +789,50 @@ fn cmd_doctor(repo: PathBuf, selftest: bool, json: bool) -> Result<ExitCode> {
 fn print_verify_report(report: &VerifyReport) {
     anstream::println!("{}", report.headline);
     anstream::println!(
-        "  repo: {}  head: {}{}",
+        "  repo: {}  head: {}{}{}",
         report.repo_root.display(),
         &report.head_sha[..report.head_sha.len().min(7)],
         report
             .branch
             .as_deref()
             .map(|b| format!(" ({b})"))
-            .unwrap_or_default()
+            .unwrap_or_default(),
+        if report.verified_in_clean_worktree {
+            " [clean worktree]"
+        } else {
+            ""
+        }
     );
 
     if let Some(rec) = &report.test_receipt {
-        anstream::println!(
-            "  tests ({:?}): total={} passed={} failed={} errors={} skipped={} ({} ms)",
-            rec.runner,
-            rec.total,
-            rec.passed,
-            rec.failed,
-            rec.errors,
-            rec.skipped,
-            rec.duration_ms
-        );
+        if rec.timed_out || rec.partial {
+            let reason = if rec.timed_out {
+                format!("timed out after {:.1}s", rec.duration_ms as f64 / 1000.0)
+            } else {
+                format!("killed/incomplete, exit {}", rec.exit_code)
+            };
+            anstream::println!(
+                "  tests ({:?}): INCOMPLETE ({reason}, partial: passed={} failed={} errors={} skipped={} collected={}) ({} ms)",
+                rec.runner,
+                rec.passed,
+                rec.failed,
+                rec.errors,
+                rec.skipped,
+                rec.total,
+                rec.duration_ms
+            );
+        } else {
+            anstream::println!(
+                "  tests ({:?}): total={} passed={} failed={} errors={} skipped={} ({} ms)",
+                rec.runner,
+                rec.total,
+                rec.passed,
+                rec.failed,
+                rec.errors,
+                rec.skipped,
+                rec.duration_ms
+            );
+        }
     }
 
     if !report.hard_blocks.is_empty() {

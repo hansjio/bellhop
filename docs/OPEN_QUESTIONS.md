@@ -92,7 +92,7 @@
 - **Top gaps identified for `v0.3`:**
   1. **Clean-worktree `verify` & partial timeout counts (`#15`):** `verify` currently runs inside the dirty main checkout (where local `.env` causes unrelated failures) and prints `0 tests` if killed mid-run; add `verify --clean` / `--ref <sha>` and report partial progress on timeout.
   2. **Fast `<1s` `Stop` hook mode vs. full pre-merge `verify`:** Running a 2-minute test suite on every conversational turn is too slow; split fast deterministic `Stop` safety checks from full pre-merge test runs (or changed-file test selection).
-  3. **Real quota/cooldown visibility in `providers`:** Users want actual remaining quota/cooldown signals rather than `"unknown"`; explore safe local/CLI usage signals (`agy usage --json`, Codex/Claude local rate-limit/cooldown logs, explicit opt-in risk tradeoffs vs. Decision D6's no-OAuth-token-scraping rule).
+  3. **Real quota/cooldown visibility in `providers`:** Users want actual remaining quota/cooldown signals rather than `"unknown"`; explore safe local/CLI usage signals (`agy usage --json`, Codex/Claude local rate-limit/cooldown logs, explicit opt-in risk tradeoffs vs. Decision D6's no-OAuth-token-scraping rule). *(Initial web check + Deep Research prompt captured in [QUOTA_VISIBILITY_RESEARCH.md](QUOTA_VISIBILITY_RESEARCH.md), 2026-12-10.)*
 
 ---
 

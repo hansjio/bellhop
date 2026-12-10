@@ -7,8 +7,9 @@ use std::process::ExitCode;
 use clap::ValueEnum;
 
 use bellhop_core::Result;
+use bellhop_core::config::StopHookMode;
 use bellhop_core::hooks::install::{HookInstallScope, InstallHooksOptions, install_hooks};
-use bellhop_core::hooks::{HookEvent, HookHarness, dispatch_hook};
+use bellhop_core::hooks::{HookEvent, HookHarness, dispatch_hook_with_mode};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum CliHookHarness {
@@ -65,10 +66,26 @@ impl From<CliHookScope> for HookInstallScope {
     }
 }
 
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum CliStopMode {
+    Fast,
+    Full,
+}
+
+impl From<CliStopMode> for StopHookMode {
+    fn from(val: CliStopMode) -> Self {
+        match val {
+            CliStopMode::Fast => StopHookMode::Fast,
+            CliStopMode::Full => StopHookMode::Full,
+        }
+    }
+}
+
 pub fn cmd_hook(
     harness: CliHookHarness,
     event: CliHookEvent,
     repo: Option<PathBuf>,
+    stop_mode: Option<CliStopMode>,
 ) -> Result<ExitCode> {
     let stdin_json = if std::io::stdin().is_terminal() {
         "{}".to_string()
@@ -78,7 +95,13 @@ pub fn cmd_hook(
         buf
     };
 
-    let outcome = dispatch_hook(harness.into(), event.into(), &stdin_json, repo.as_deref());
+    let outcome = dispatch_hook_with_mode(
+        harness.into(),
+        event.into(),
+        &stdin_json,
+        repo.as_deref(),
+        stop_mode.map(Into::into),
+    );
     if let Some(err) = &outcome.stderr {
         eprintln!("{err}");
     }

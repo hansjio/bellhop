@@ -111,11 +111,24 @@ pub(super) fn emit_ci_outputs(report: &VerifyReport, sarif_out: Option<&Path>) -
         let _ = writeln!(file, "- **Verdict:** {}", report.headline);
         let _ = writeln!(file, "- **HEAD:** `{}`", report.head_sha);
         if let Some(rec) = &report.test_receipt {
-            let _ = writeln!(
-                file,
-                "- **Tests:** total={}, passed={}, failed={}, skipped={} (`{:?}`)",
-                rec.total, rec.passed, rec.failed, rec.skipped, rec.runner
-            );
+            if rec.timed_out || rec.partial {
+                let reason = if rec.timed_out {
+                    format!("timed out after {:.1}s", rec.duration_ms as f64 / 1000.0)
+                } else {
+                    format!("killed/incomplete, exit {}", rec.exit_code)
+                };
+                let _ = writeln!(
+                    file,
+                    "- **Tests (`{:?}`):** INCOMPLETE ({reason}, partial: passed={}, failed={}, errors={}, skipped={}, collected={})",
+                    rec.runner, rec.passed, rec.failed, rec.errors, rec.skipped, rec.total
+                );
+            } else {
+                let _ = writeln!(
+                    file,
+                    "- **Tests:** total={}, passed={}, failed={}, skipped={} (`{:?}`)",
+                    rec.total, rec.passed, rec.failed, rec.skipped, rec.runner
+                );
+            }
         }
         if !report.hard_blocks.is_empty() {
             let _ = writeln!(file, "\n#### Tier-1 Hard Blocks");

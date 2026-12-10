@@ -39,6 +39,11 @@ pub fn build_isolated_cli_argv(
         .as_deref()
         .filter(|m| !m.trim().is_empty())
         .unwrap_or_else(|| entry.model.trim());
+    let effort = req
+        .effort_override
+        .as_deref()
+        .filter(|e| !e.trim().is_empty())
+        .unwrap_or_else(|| entry.effort.trim());
 
     let mut argv = vec![exe];
     let mut stdin_prompt = None;
@@ -46,9 +51,16 @@ pub fn build_isolated_cli_argv(
         ProviderKind::Claude => {
             let mcp_empty = scratch_dir.join("empty-mcp.json");
             std::fs::write(&mcp_empty, r#"{"mcpServers":{}}"#)?;
+            let settings_path = scratch_dir.join("claude-isolated-settings.json");
+            std::fs::write(
+                &settings_path,
+                r#"{"fastMode":false,"disableAllHooks":true}"#,
+            )?;
             argv.push("--strict-mcp-config".into());
             argv.push("--mcp-config".into());
             argv.push(mcp_empty.to_string_lossy().into_owned());
+            argv.push("--settings".into());
+            argv.push(settings_path.to_string_lossy().into_owned());
             argv.push("--output-format".into());
             argv.push("json".into());
             argv.push("--no-session-persistence".into());
@@ -68,9 +80,9 @@ pub fn build_isolated_cli_argv(
                 argv.push("--model".into());
                 argv.push(model.to_string());
             }
-            if !entry.effort.trim().is_empty() {
+            if !effort.trim().is_empty() {
                 argv.push("--effort".into());
-                argv.push(entry.effort.trim().to_string());
+                argv.push(effort.trim().to_string());
             }
             argv.extend(entry.extra_args.iter().cloned());
             argv.push("-p".into());
@@ -121,9 +133,10 @@ pub fn build_isolated_cli_argv(
                 argv.push("--model".into());
                 argv.push(model.to_string());
             }
-            if !entry.effort.trim().is_empty() {
+            let is_orchestrator = model.to_ascii_lowercase().contains("orchestrator");
+            if !effort.trim().is_empty() && !is_orchestrator {
                 argv.push("--effort".into());
-                argv.push(entry.effort.trim().to_string());
+                argv.push(effort.trim().to_string());
             }
             argv.extend(entry.extra_args.iter().cloned());
             argv.push("-p".into());
@@ -170,7 +183,14 @@ pub fn prepare_ephemeral_codex_home(
         .as_deref()
         .filter(|m| !m.trim().is_empty())
         .unwrap_or_else(|| entry.model.trim());
-    let effort = entry.effort.trim();
+    let effort = req
+        .effort_override
+        .as_deref()
+        .filter(|e| !e.trim().is_empty())
+        .unwrap_or_else(|| entry.effort.trim())
+        .trim();
+
+    validate_codex_model_effort(resolved_model, effort)?;
 
     let mut cfg = String::new();
     if !resolved_model.is_empty() {
@@ -185,6 +205,30 @@ pub fn prepare_ephemeral_codex_home(
 
     std::fs::write(codex_home.join("config.toml"), cfg)?;
     Ok(codex_home)
+}
+
+/// Validate `(model, effort)` compatibility before spawning Codex CLI.
+pub fn validate_codex_model_effort(model: &str, effort: &str) -> Result<()> {
+    let e = effort.trim();
+    if e.is_empty() {
+        return Ok(());
+    }
+    let lower_e = e.to_ascii_lowercase();
+    if !matches!(
+        lower_e.as_str(),
+        "minimal" | "low" | "medium" | "high" | "xhigh"
+    ) {
+        return Err(BellhopError::Config(format!(
+            "Unsupported Codex reasoning effort '{e}' (expected minimal|low|medium|high|xhigh)."
+        )));
+    }
+    let lower_m = model.trim().to_ascii_lowercase();
+    if lower_m.contains("mini") && lower_e == "xhigh" {
+        return Err(BellhopError::Config(format!(
+            "Codex model '{model}' does not support effort 'xhigh'."
+        )));
+    }
+    Ok(())
 }
 
 fn find_codex_auth_json() -> Option<PathBuf> {
@@ -217,6 +261,7 @@ mod tests {
             prompt: "inspect code".into(),
             scope: WorkerScope::ReadOnly,
             model_override: None,
+            effort_override: None,
             timeout_secs: 30,
         };
 
@@ -335,6 +380,7 @@ print(json.dumps({
             prompt: "test".into(),
             scope: WorkerScope::ReadOnly,
             model_override: None,
+            effort_override: None,
             timeout_secs: 15,
         };
 
@@ -369,5 +415,58 @@ print(json.dumps({
         assert_eq!(parsed["has_canary_mcp"], false);
         assert_eq!(parsed["has_anthropic_key"], false);
         assert_eq!(parsed["has_openai_key"], false);
+    }
+
+    #[test]
+    fn enforces_effort_isolation_and_model_compatibility() {
+        let scratch = TempDir::new().unwrap();
+        let req = ProviderRequest {
+            prompt: "check".into(),
+            scope: WorkerScope::ReadOnly,
+            model_override: None,
+            effort_override: Some("medium".into()),
+            timeout_secs: 15,
+        };
+
+        let claude = ProviderEntry {
+            kind: ProviderKind::Claude,
+            auth_route: AuthRoute::Subscription,
+            billing_mode: BillingMode::IncludedOnly,
+            overage_policy: OveragePolicy::ForbidOverage,
+            command: "echo".into(),
+            base_url: String::new(),
+            api_key_env: String::new(),
+            model: "sonnet-5.5".into(),
+            effort: "high".into(),
+            scopes: vec![WorkerScope::ReadOnly],
+            quota_remaining: "unknown".into(),
+            enabled: true,
+            extra_args: Vec::new(),
+        };
+        let (claude_argv, _) = build_isolated_cli_argv(&claude, &req, scratch.path()).unwrap();
+        assert!(claude_argv.windows(2).any(|w| w == ["--effort", "medium"]));
+        assert!(claude_argv.iter().any(|a| a == "--settings"));
+        let settings_text =
+            std::fs::read_to_string(scratch.path().join("claude-isolated-settings.json")).unwrap();
+        assert!(settings_text.contains(r#""fastMode":false"#));
+        assert!(settings_text.contains(r#""disableAllHooks":true"#));
+
+        let env = crate::firewall::build_allowlist_worker_env(&claude).unwrap();
+        assert!(
+            !env.iter()
+                .any(|(k, _)| k == "CLAUDE_CODE_EFFORT_LEVEL" || k == "CLAUDE_EFFORT")
+        );
+
+        let agy_orch = ProviderEntry {
+            kind: ProviderKind::Agy,
+            model: "gemini-4-orchestrator".into(),
+            ..claude.clone()
+        };
+        let (agy_argv, _) = build_isolated_cli_argv(&agy_orch, &req, scratch.path()).unwrap();
+        assert!(!agy_argv.iter().any(|a| a == "--effort"));
+
+        assert!(validate_codex_model_effort("gpt-6.2-sol", "turbo").is_err());
+        assert!(validate_codex_model_effort("gpt-5-mini", "xhigh").is_err());
+        assert!(validate_codex_model_effort("gpt-6.2-sol", "high").is_ok());
     }
 }

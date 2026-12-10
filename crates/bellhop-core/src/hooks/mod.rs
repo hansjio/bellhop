@@ -12,7 +12,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::config::ProjectConfig;
+use crate::config::{ProjectConfig, StopHookMode};
 use crate::git::GitRunner;
 use crate::handoff::generate_handoff;
 use crate::verify::{VerifyOptions, VerifyStatus, verify_repo};
@@ -97,9 +97,20 @@ pub fn dispatch_hook(
     stdin_json: &str,
     repo_override: Option<&Path>,
 ) -> HookOutcome {
+    dispatch_hook_with_mode(harness, event, stdin_json, repo_override, None)
+}
+
+/// Dispatch a single native hook event with an optional explicit [`StopHookMode`] override.
+pub fn dispatch_hook_with_mode(
+    harness: HookHarness,
+    event: HookEvent,
+    stdin_json: &str,
+    repo_override: Option<&Path>,
+    stop_mode_override: Option<StopHookMode>,
+) -> HookOutcome {
     if harness == HookHarness::Agy {
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            dispatch_inner(harness, event, stdin_json, repo_override)
+            dispatch_inner(harness, event, stdin_json, repo_override, stop_mode_override)
         }));
         return match res {
             Ok(Ok(mut out)) => {
@@ -126,7 +137,7 @@ pub fn dispatch_hook(
         };
     }
 
-    match dispatch_inner(harness, event, stdin_json, repo_override) {
+    match dispatch_inner(harness, event, stdin_json, repo_override, stop_mode_override) {
         Ok(out) => out,
         Err(err) => HookOutcome {
             exit_code: 0,
@@ -144,6 +155,7 @@ fn dispatch_inner(
     event: HookEvent,
     stdin_json: &str,
     repo_override: Option<&Path>,
+    stop_mode_override: Option<StopHookMode>,
 ) -> Result<HookOutcome> {
     let payload: Value = if stdin_json.trim().is_empty() {
         Value::Object(Default::default())
@@ -171,7 +183,7 @@ fn dispatch_inner(
         }
         HookEvent::SessionStart => handle_session_start(harness, &repo_root),
         HookEvent::PostInvocation => handle_post_invocation(&git, &repo_root),
-        HookEvent::Stop => handle_stop(&git, &repo_root, &payload),
+        HookEvent::Stop => handle_stop(&git, &repo_root, &payload, stop_mode_override),
     }
 }
 
@@ -311,7 +323,12 @@ fn handle_post_invocation(git: &GitRunner, repo_root: &Path) -> Result<HookOutco
     Ok(HookOutcome::allow_noop(Some("post_invocation_checkpoint")))
 }
 
-fn handle_stop(git: &GitRunner, repo_root: &Path, payload: &Value) -> Result<HookOutcome> {
+fn handle_stop(
+    git: &GitRunner,
+    repo_root: &Path,
+    payload: &Value,
+    stop_mode_override: Option<StopHookMode>,
+) -> Result<HookOutcome> {
     let Some(diff_hash) = compute_dirty_diff_hash(git)? else {
         return Ok(HookOutcome::allow_noop(Some("clean_working_tree")));
     };
@@ -322,8 +339,16 @@ fn handle_stop(git: &GitRunner, repo_root: &Path, payload: &Value) -> Result<Hoo
         return Ok(HookOutcome::allow_noop(Some("stop_guard_cap_reached")));
     }
 
+    let mode = match stop_mode_override {
+        Some(m) => m,
+        None => ProjectConfig::load_from_repo(repo_root)
+            .map(|c| c.config.stop_hook_mode)
+            .unwrap_or_default(),
+    };
+
     let opts = VerifyOptions {
         allow_dirty: true,
+        skip_tests: mode == StopHookMode::Fast,
         is_human_tty: false,
         prompt_trust_if_interactive: false,
         show_progress: false,
@@ -616,5 +641,56 @@ mod tests {
         assert_eq!(third.exit_code, 0);
         assert!(!third.blocked);
         assert_eq!(third.skipped_reason.as_deref(), Some("stop_guard_cap_reached"));
+    }
+
+    #[test]
+    fn fast_stop_mode_skips_slow_test_suite_while_still_catching_tampering() {
+        let repo = init_repo();
+        std::fs::write(
+            repo.path().join(".bellhop.toml"),
+            "schema_version = 1\ntest_command = \"command_that_must_not_run\"\n",
+        )
+        .unwrap();
+        let git = GitRunner::new(repo.path()).unwrap();
+        git.run_checked(&["add", ".bellhop.toml"]).unwrap();
+        git.run_checked(&["commit", "-m", "add config"]).unwrap();
+
+        // Ordinary dirty edit: fast Stop mode skips untrusted/slow test_command and allows quickly.
+        std::fs::write(repo.path().join("lib.rs"), "pub fn v() -> i32 { 2 }\n").unwrap();
+        let ok = dispatch_hook(
+            HookHarness::Claude,
+            HookEvent::Stop,
+            r#"{"session_id":"fast-1"}"#,
+            Some(repo.path()),
+        );
+        assert_eq!(ok.exit_code, 0);
+        assert!(!ok.blocked, "fast Stop should skip test_command: {ok:?}");
+
+        // Full Stop mode runs test_command and blocks on untrusted_command.
+        let full = dispatch_hook_with_mode(
+            HookHarness::Claude,
+            HookEvent::Stop,
+            r#"{"session_id":"full-1"}"#,
+            Some(repo.path()),
+            Some(StopHookMode::Full),
+        );
+        assert!(full.blocked);
+        assert!(
+            full.reason
+                .as_deref()
+                .is_some_and(|r| r.contains("untrusted_command")),
+            "reason={:?}",
+            full.reason
+        );
+
+        // Even in fast mode, deterministic tamper checks (protected path) still block!
+        std::fs::write(repo.path().join("AGENTS.md"), "# tampered\n").unwrap();
+        let tampered = dispatch_hook(
+            HookHarness::Claude,
+            HookEvent::Stop,
+            r#"{"session_id":"fast-2"}"#,
+            Some(repo.path()),
+        );
+        assert!(tampered.blocked);
     }
 }

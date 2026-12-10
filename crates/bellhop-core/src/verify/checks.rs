@@ -432,9 +432,13 @@ pub(super) fn validate_test_receipt(receipt: &TestReceipt, hard_blocks: &mut Vec
     }
 
     if receipt.timed_out {
+        let partial_note = format_partial_counts_note(receipt);
         hard_blocks.push(GateFinding {
             rule_id: "test_timeout".into(),
-            message: format!("Test command timed out after {} ms.", receipt.duration_ms),
+            message: format!(
+                "Test command timed out after {:.1}s ({partial_note}).",
+                receipt.duration_ms as f64 / 1000.0
+            ),
             file: None,
             line: None,
         });
@@ -452,10 +456,15 @@ pub(super) fn validate_test_receipt(receipt: &TestReceipt, hard_blocks: &mut Vec
     }
 
     if receipt.exit_code != 0 {
+        let partial_note = if receipt.partial {
+            format!("incomplete: {}; ", format_partial_counts_note(receipt))
+        } else {
+            String::new()
+        };
         hard_blocks.push(GateFinding {
             rule_id: "test_execution_failed".into(),
             message: format!(
-                "Host test command failed (exit {}): {}",
+                "Host test command failed (exit {}; {partial_note}{})",
                 receipt.exit_code, receipt.raw_excerpt
             ),
             file: None,
@@ -480,6 +489,23 @@ pub(super) fn validate_test_receipt(receipt: &TestReceipt, hard_blocks: &mut Vec
             file: None,
             line: None,
         });
+    }
+}
+
+fn format_partial_counts_note(receipt: &TestReceipt) -> String {
+    let executed = receipt.passed + receipt.failed + receipt.errors + receipt.skipped;
+    if executed == 0 && receipt.total == 0 {
+        "no completed test counts captured".to_string()
+    } else if receipt.total > executed {
+        format!(
+            "partial: {} passed, {} failed, {} errors, {} skipped (of {} collected)",
+            receipt.passed, receipt.failed, receipt.errors, receipt.skipped, receipt.total
+        )
+    } else {
+        format!(
+            "partial: {} passed, {} failed, {} errors, {} skipped",
+            receipt.passed, receipt.failed, receipt.errors, receipt.skipped
+        )
     }
 }
 

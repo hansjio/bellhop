@@ -17,7 +17,7 @@ use crate::{BellhopError, Result};
 
 pub use parsers::{
     NormalizedCounts, parse_cargo_test_stdout, parse_go_test_ndjson, parse_jest_vitest_json,
-    parse_junit_xml,
+    parse_junit_xml, parse_pytest_progress_stdout,
 };
 
 /// Supported test runner ecosystems.
@@ -40,6 +40,7 @@ pub struct TestReceipt {
     pub command: String,
     pub exit_code: i32,
     pub timed_out: bool,
+    pub partial: bool,
     pub duration_ms: u64,
     pub structured_proof: bool,
     pub total: usize,
@@ -53,10 +54,10 @@ pub struct TestReceipt {
 }
 
 impl TestReceipt {
-    /// True only when the test run exited 0, did not time out, had zero banned flags,
+    /// True only when the test run exited 0, did not time out, was not partial, had zero banned flags,
     /// and (for structured runners) collected at least 1 real test with 0 failures/errors.
     pub fn is_valid_pass(&self) -> bool {
-        if !self.banned_flags.is_empty() || self.timed_out || self.exit_code != 0 {
+        if !self.banned_flags.is_empty() || self.timed_out || self.partial || self.exit_code != 0 {
             return false;
         }
         if self.structured_proof {
@@ -234,6 +235,7 @@ pub fn execute_and_normalize_in_worktree(
             command: test_command.to_string(),
             exit_code: 2,
             timed_out: false,
+            partial: false,
             duration_ms: 0,
             structured_proof: true,
             total: 0,

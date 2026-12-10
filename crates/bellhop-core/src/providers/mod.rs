@@ -26,7 +26,37 @@ pub struct ProviderRequest {
     pub prompt: String,
     pub scope: WorkerScope,
     pub model_override: Option<String>,
+    pub effort_override: Option<String>,
     pub timeout_secs: u64,
+}
+
+/// Canonical model family (`"anthropic"`, `"openai"`, `"google"`, or `"local"`).
+/// Ensures cross-family blind review never pairs `agy`-hosted Claude with `claude` CLI.
+pub fn canonical_model_family(kind: ProviderKind, model: &str) -> &'static str {
+    let m = model.trim().to_ascii_lowercase();
+    if m.contains("claude") || m.contains("sonnet") || m.contains("opus") || m.contains("haiku") {
+        return "anthropic";
+    }
+    if m.contains("gpt")
+        || m.contains("codex")
+        || m.starts_with("o1")
+        || m.starts_with("o3")
+        || m.starts_with("o4")
+        || m.contains("sol")
+        || m.contains("astra")
+        || m.contains("luna")
+    {
+        return "openai";
+    }
+    if m.contains("gemini") || m.contains("neon") || m.contains("hydrogen") {
+        return "google";
+    }
+    match kind {
+        ProviderKind::Claude => "anthropic",
+        ProviderKind::Codex => "openai",
+        ProviderKind::Agy | ProviderKind::Gemini => "google",
+        ProviderKind::OpenaiCompatible => "local",
+    }
 }
 
 /// Structured execution result from a provider run.
@@ -109,8 +139,13 @@ pub fn run_provider(
         .as_deref()
         .filter(|m| !m.trim().is_empty())
         .unwrap_or(entry.model.trim());
+    let resolved_effort = req
+        .effort_override
+        .as_deref()
+        .filter(|e| !e.trim().is_empty())
+        .unwrap_or(entry.effort.trim());
     let model_label = resolved_label(resolved_model);
-    let effort_label = resolved_label(&entry.effort);
+    let effort_label = resolved_label(resolved_effort);
 
     Ok(ProviderResult {
         provider: name.to_string(),

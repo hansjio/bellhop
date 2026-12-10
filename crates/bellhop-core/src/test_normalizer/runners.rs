@@ -10,7 +10,7 @@ use crate::process::{ProcessOutput, run_argv};
 
 use super::parsers::{
     NormalizedCounts, parse_cargo_test_stdout, parse_go_test_ndjson, parse_jest_vitest_json,
-    parse_junit_xml,
+    parse_junit_xml, parse_pytest_progress_stdout,
 };
 use super::{TestReceipt, TestRunnerKind};
 
@@ -22,6 +22,8 @@ struct PytestProbePayload {
     failed: usize,
     skipped: usize,
     errors: usize,
+    #[serde(default)]
+    completed: bool,
 }
 
 pub(super) fn run_pytest(
@@ -47,22 +49,9 @@ pub(super) fn run_pytest(
 import os
 
 _COUNTS = {"collected": 0, "passed": 0, "failed": 0, "skipped": 0, "errors": 0}
+_SEEN = 0
 
-def pytest_collection_finish(session):
-    _COUNTS["collected"] = len(getattr(session, "items", []))
-
-def pytest_runtest_logreport(report):
-    if report.when == "call":
-        if report.passed:
-            _COUNTS["passed"] += 1
-        elif report.failed:
-            _COUNTS["failed"] += 1
-        elif report.skipped:
-            _COUNTS["skipped"] += 1
-    elif report.when in ("setup", "teardown") and report.failed:
-        _COUNTS["errors"] += 1
-
-def pytest_sessionfinish(session, exitstatus):
+def _flush_probe(completed=False, exitstatus=None):
     out = os.environ.get("BELLHOP_PROBE_OUT", "")
     if not out:
         return
@@ -73,10 +62,42 @@ def pytest_sessionfinish(session, exitstatus):
         "failed": _COUNTS["failed"],
         "skipped": _COUNTS["skipped"],
         "errors": _COUNTS["errors"],
-        "exitstatus": int(exitstatus),
+        "completed": bool(completed),
     }
-    with open(out, "w", encoding="utf-8") as fh:
+    if exitstatus is not None:
+        payload["exitstatus"] = int(exitstatus)
+    tmp = out + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(payload, fh)
+    os.replace(tmp, out)
+
+def pytest_collection_finish(session):
+    _COUNTS["collected"] = len(getattr(session, "items", []))
+    _flush_probe(completed=False)
+
+def pytest_runtest_logreport(report):
+    global _SEEN
+    changed = False
+    if report.when == "call":
+        if report.passed:
+            _COUNTS["passed"] += 1
+            changed = True
+        elif report.failed:
+            _COUNTS["failed"] += 1
+            changed = True
+        elif report.skipped:
+            _COUNTS["skipped"] += 1
+            changed = True
+    elif report.when in ("setup", "teardown") and report.failed:
+        _COUNTS["errors"] += 1
+        changed = True
+    if changed:
+        _SEEN += 1
+        if _SEEN % 5 == 0 or _COUNTS["failed"] > 0 or _COUNTS["errors"] > 0:
+            _flush_probe(completed=False)
+
+def pytest_sessionfinish(session, exitstatus):
+    _flush_probe(completed=True, exitstatus=int(exitstatus))
 "#;
     std::fs::write(&probe_path, probe_script)?;
 
@@ -118,18 +139,33 @@ def pytest_sessionfinish(session, exitstatus):
 
     let (probe_verified, probe_counts) = read_pytest_probe(&probe_out, &nonce);
 
-    let (total, passed, failed, errors, skipped) = match (junit_counts, probe_counts) {
-        (Some(j), Some(p)) => (
-            j.total.min(p.collected),
-            j.passed.min(p.passed),
-            j.failed.max(p.failed),
-            j.errors.max(p.errors),
-            j.skipped.max(p.skipped),
-        ),
-        (Some(j), None) => (j.total, j.passed, j.failed, j.errors, j.skipped),
-        (None, Some(p)) => (p.collected, p.passed, p.failed, p.errors, p.skipped),
-        (None, None) => (0, 0, 0, 0, 0),
-    };
+    let (mut total, mut passed, mut failed, mut errors, mut skipped) =
+        match (junit_counts, probe_counts) {
+            (Some(j), Some(p)) => (
+                j.total.min(p.collected),
+                j.passed.min(p.passed),
+                j.failed.max(p.failed),
+                j.errors.max(p.errors),
+                j.skipped.max(p.skipped),
+            ),
+            (Some(j), None) => (j.total, j.passed, j.failed, j.errors, j.skipped),
+            (None, Some(p)) => (p.collected, p.passed, p.failed, p.errors, p.skipped),
+            (None, None) => (0, 0, 0, 0, 0),
+        };
+
+    // If the run was cut short before JUnit/probe flushed executed counts, parse stdout progress.
+    if (out.timed_out || (out.exit_code != 0 && !probe_verified))
+        && (passed + failed + errors + skipped == 0)
+    {
+        let fallback = parse_pytest_progress_stdout(&out.stdout);
+        total = total.max(fallback.total);
+        passed = passed.max(fallback.passed);
+        failed = failed.max(fallback.failed);
+        errors = errors.max(fallback.errors);
+        skipped = skipped.max(fallback.skipped);
+    }
+
+    let partial = out.timed_out || (out.exit_code != 0 && !probe_verified);
 
     Ok(build_receipt(
         TestRunnerKind::Pytest,
@@ -144,6 +180,7 @@ def pytest_sessionfinish(session, exitstatus):
             skipped,
         },
         probe_verified,
+        partial,
     ))
 }
 
@@ -154,8 +191,10 @@ fn read_pytest_probe(path: &Path, expected_nonce: &str) -> (bool, Option<PytestP
     let Ok(payload) = serde_json::from_str::<PytestProbePayload>(&text) else {
         return (false, None);
     };
-    let ok = payload.nonce == expected_nonce;
-    (ok, Some(payload))
+    if payload.nonce != expected_nonce {
+        return (false, None);
+    }
+    (payload.completed, Some(payload))
 }
 
 pub(super) fn run_vitest(
@@ -187,6 +226,7 @@ pub(super) fn run_vitest(
         true,
         counts,
         out_json.is_file(),
+        !out_json.is_file() && out.exit_code != 0,
     ))
 }
 
@@ -224,6 +264,7 @@ pub(super) fn run_jest(
         true,
         counts,
         out_json.is_file(),
+        !out_json.is_file() && out.exit_code != 0,
     ))
 }
 
@@ -252,6 +293,7 @@ pub(super) fn run_go_test(
         true,
         counts,
         true,
+        out.timed_out,
     ))
 }
 
@@ -282,6 +324,7 @@ pub(super) fn run_cargo_nextest(
         junit_path.is_file(),
         counts,
         junit_path.is_file(),
+        !junit_path.is_file() && out.exit_code != 0,
     ))
 }
 
@@ -293,6 +336,7 @@ pub(super) fn run_cargo_test(
 ) -> Result<TestReceipt> {
     let out = run_argv(base_argv, repo_root, timeout, &[], &[])?;
     let counts = parse_cargo_test_stdout(&out.stdout);
+    let partial = out.timed_out || (out.exit_code != 0 && !out.stdout.contains("test result:"));
 
     Ok(build_receipt(
         TestRunnerKind::CargoTest,
@@ -301,6 +345,7 @@ pub(super) fn run_cargo_test(
         true,
         counts,
         true,
+        partial,
     ))
 }
 
@@ -318,6 +363,7 @@ pub(super) fn run_generic(
         false,
         NormalizedCounts::default(),
         false,
+        out.timed_out,
     ))
 }
 
@@ -328,12 +374,14 @@ fn build_receipt(
     structured_proof: bool,
     counts: NormalizedCounts,
     probe_verified: bool,
+    partial: bool,
 ) -> TestReceipt {
     TestReceipt {
         runner,
         command: raw_cmd.to_string(),
         exit_code: out.exit_code,
         timed_out: out.timed_out,
+        partial: partial || out.timed_out,
         duration_ms: out.duration_ms,
         structured_proof,
         total: counts.total,
