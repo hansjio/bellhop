@@ -28,7 +28,7 @@ fn init_git_repo() -> TempDir {
     );
     assert!(
         Command::new("git")
-            .args(["config", "user.email", "bellhop@test.invalid"])
+            .args(["config", "user.email", "bellhop-test.invalid"])
             .current_dir(dir.path())
             .status()
             .unwrap()

@@ -216,7 +216,7 @@ mod tests {
         let runner = GitRunner::new(dir.path()).unwrap();
         runner.run_checked(&["config", "user.name", "Bellhop Test"]).unwrap();
         runner
-            .run_checked(&["config", "user.email", "bellhop@test.invalid"])
+            .run_checked(&["config", "user.email", "bellhop-test.invalid"])
             .unwrap();
         std::fs::write(dir.path().join("lib.rs"), "pub fn ok() -> i32 { 1 }\n").unwrap();
         runner.run_checked(&["add", "lib.rs"]).unwrap();

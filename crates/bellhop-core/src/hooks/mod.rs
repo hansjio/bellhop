@@ -499,7 +499,7 @@ mod tests {
         );
         let git = GitRunner::new(dir.path()).unwrap();
         git.run_checked(&["config", "user.name", "Bellhop Test"]).unwrap();
-        git.run_checked(&["config", "user.email", "bellhop@test.invalid"])
+        git.run_checked(&["config", "user.email", "bellhop-test.invalid"])
             .unwrap();
         std::fs::write(dir.path().join("AGENTS.md"), "# rules\n").unwrap();
         std::fs::write(dir.path().join("lib.rs"), "pub fn v() -> i32 { 1 }\n").unwrap();

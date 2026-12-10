@@ -103,13 +103,7 @@ pub fn install_hooks(opts: &InstallHooksOptions) -> Result<InstallHooksReport> {
             std::fs::write(&cfg_path, &rendered)?;
         }
 
-        let note = match harness {
-            HookHarness::Codex => Some(
-                "Run `/hooks` once inside Codex CLI to approve `trusted_hash` for Bellhop hooks."
-                    .to_string(),
-            ),
-            _ => None,
-        };
+        let note = build_post_install_note(harness, opts.scope, repo_root.as_deref());
 
         configs.push(InstalledHarnessConfig {
             harness,
@@ -126,6 +120,41 @@ pub fn install_hooks(opts: &InstallHooksOptions) -> Result<InstallHooksReport> {
         dry_run: opts.dry_run,
         configs,
     })
+}
+
+fn build_post_install_note(
+    harness: HookHarness,
+    scope: HookInstallScope,
+    repo_root: Option<&Path>,
+) -> Option<String> {
+    match harness {
+        HookHarness::Claude => {
+            let mut msg = "Start a new Claude Code session for newly installed hooks to take effect."
+                .to_string();
+            if scope == HookInstallScope::Project
+                && let Some(root) = repo_root
+                && is_git_repo_missing_ignore(root, ".claude/settings.local.json")
+            {
+                msg.push_str(
+                    " Tip: add .claude/settings.local.json to .gitignore or .git/info/exclude so your machine-local binary path stays untracked.",
+                );
+            }
+            Some(msg)
+        }
+        HookHarness::Codex => Some(
+            "Run `/hooks` once inside Codex CLI to approve `trusted_hash` for Bellhop hooks."
+                .to_string(),
+        ),
+        HookHarness::Agy => None,
+    }
+}
+
+fn is_git_repo_missing_ignore(repo_root: &Path, rel_path: &str) -> bool {
+    let Ok(git) = GitRunner::discover(repo_root) else {
+        return false;
+    };
+    git.run_raw(&["check-ignore", "-q", rel_path])
+        .is_ok_and(|out| out.status_code != 0)
 }
 
 fn resolve_binary_path(override_path: Option<&Path>) -> Result<PathBuf> {
@@ -189,7 +218,7 @@ fn desired_hooks_for_harness(harness: HookHarness, bin: &str) -> Vec<(&'static s
             (
                 "PreToolUse",
                 json!({
-                    "matcher": "Edit|Write|MultiEdit|NotebookEdit|Read|Bash",
+                    "matcher": "Edit|Write|MultiEdit|NotebookEdit|Read|Grep|Bash|PowerShell",
                     "hooks": [{ "type": "command", "command": format!("{bin} hook {h} pre-tool-use") }]
                 }),
             ),
@@ -328,6 +357,15 @@ mod tests {
         let claude_json: Value = serde_json::from_str(&claude_raw).unwrap();
         assert_eq!(claude_json["permissions"]["allow"][0], "Bash(cargo test:*)");
         assert_eq!(claude_json["hooks"]["PreToolUse"].as_array().unwrap().len(), 2);
+        let bellhop_matcher = claude_json["hooks"]["PreToolUse"][1]["matcher"]
+            .as_str()
+            .unwrap();
+        assert!(bellhop_matcher.contains("Grep") && bellhop_matcher.contains("PowerShell"));
+        assert!(first.configs[0]
+            .note
+            .as_deref()
+            .unwrap()
+            .contains("Start a new Claude Code session"));
 
         // Second run must be a no-op.
         let second = install_hooks(&opts).unwrap();
