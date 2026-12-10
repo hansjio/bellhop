@@ -197,9 +197,33 @@ pub fn execute_and_normalize(
     test_command: &str,
     timeout: Option<Duration>,
 ) -> Result<TestReceipt> {
-    let base_argv = split_command_argv(test_command)?;
+    execute_and_normalize_in_worktree(repo_root, None, test_command, timeout)
+}
+
+/// Execute `test_command` in `repo_root`, resolving missing relative tool paths
+/// (such as `.venv/Scripts/python.exe`) against `main_repo_root` inside linked worktrees.
+pub fn execute_and_normalize_in_worktree(
+    repo_root: &Path,
+    main_repo_root: Option<&Path>,
+    test_command: &str,
+    timeout: Option<Duration>,
+) -> Result<TestReceipt> {
+    let mut base_argv = split_command_argv(test_command)?;
     if base_argv.is_empty() {
         return Err(BellhopError::Config("test_command is empty.".into()));
+    }
+
+    if let Some(main_root) = main_repo_root
+        && !base_argv[0].is_empty()
+        && (base_argv[0].contains('/') || base_argv[0].contains('\\'))
+    {
+        let cmd_path = Path::new(&base_argv[0]);
+        if cmd_path.is_relative() && !repo_root.join(cmd_path).exists() {
+            let fallback = main_root.join(cmd_path);
+            if fallback.is_file() {
+                base_argv[0] = fallback.to_string_lossy().into_owned();
+            }
+        }
     }
 
     let runner = detect_runner(&base_argv);

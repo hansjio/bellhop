@@ -417,6 +417,8 @@ fn parse_path_or_symbol_claim(span: &str) -> Option<(String, Option<String>)> {
     if span.contains(' ')
         || span.contains("://")
         || span.contains('*')
+        || span.contains('<')
+        || span.contains('>')
         || span.starts_with("http")
         || span.starts_with("~/")
         || span.starts_with("$HOME/")
@@ -606,7 +608,7 @@ mod tests {
         let (dir, _git, sha) = setup_repo();
         let short = &sha[..7];
         let doc = format!(
-            "# Log\n- `verified_at: {short}`\n- Home config: `~/.config/bellhop-ai/approvals.toml`\n- Real symbol: `src/lib.rs::compute_sum`\n- Missing symbol: `src/lib.rs::nonexistent_fn`\n- Missing file: `src/ghost.rs`\n- Bad SHA: `verified_at: deadbeef1234`\n"
+            "# Log\n- `verified_at: {short}`\n- Home config: `~/.config/bellhop-ai/approvals.toml`\n- Template: `<repo>/.bellhop.toml`\n- Real symbol: `src/lib.rs::compute_sum`\n- Missing symbol: `src/lib.rs::nonexistent_fn`\n- Missing file: `src/ghost.rs`\n- Bad SHA: `verified_at: deadbeef1234`\n"
         );
         std::fs::write(dir.path().join("WORK_LOG.md"), doc).unwrap();
 
