@@ -17,6 +17,9 @@ fn main() {
         None => pkg_ver.to_string(),
     };
     println!("cargo:rustc-env=BELLHOP_BUILD_VERSION={version}");
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg=/STACK:8388608");
+    }
 }
 
 fn git_sha(dir: &str) -> Option<(String, bool)> {

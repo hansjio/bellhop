@@ -8,7 +8,7 @@ use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use bellhop_core::doctor::{run_doctor, run_selftest};
 use bellhop_core::git::GitRunner;
@@ -64,92 +64,11 @@ enum Commands {
         action: TrustAction,
     },
     /// Run the Two-Tier Deterministic Truth Gate against a repository.
-    Verify {
-        /// Path to the Git repository (defaults to the current directory).
-        #[arg(default_value = ".")]
-        repo: PathBuf,
-        /// Base branch, tag, or commit SHA to compare changes against.
-        #[arg(long)]
-        base: Option<String>,
-        /// Expected commit SHA or ref that HEAD must match.
-        #[arg(long)]
-        commit: Option<String>,
-        /// Allow `--commit` to resolve to an ancestor instead of exact HEAD.
-        #[arg(long)]
-        allow_non_head: bool,
-        /// Allow uncommitted working-tree edits during local iteration.
-        #[arg(long)]
-        allow_dirty: bool,
-        /// Verify in a fresh detached worktree so untracked local files (e.g. `.env`) do not interfere.
-        #[arg(long)]
-        clean: bool,
-        /// Verify a specific commit SHA or Git ref inside a fresh detached worktree.
-        #[arg(long = "ref")]
-        target_ref: Option<String>,
-        /// Run in strict fork-safe CI mode (reads `.bellhop.toml` from `--base` and writes SARIF/summary).
-        #[arg(long)]
-        ci: bool,
-        /// Run the test suite twice to catch flaky tests before landing.
-        #[arg(long)]
-        strict_flaky: bool,
-        /// Task type (`bugfix` also verifies the new regression test fails on `--base`).
-        #[arg(long, value_enum, default_value_t = CliTaskType::General)]
-        task_type: CliTaskType,
-        /// Human-TTY-only escape hatch to record an explicit unverified run (requires `--reason`).
-        #[arg(long, requires = "reason")]
-        unverified: bool,
-        /// Plain-English explanation (>=8 chars) recorded when using `--unverified`.
-        #[arg(long, requires = "unverified")]
-        reason: Option<String>,
-        /// Maximum seconds to wait for the test command before timing out.
-        #[arg(long, default_value_t = 300)]
-        timeout: u64,
-        /// File path the AI claimed to edit; fails if it differs from the real git diff (repeatable).
-        #[arg(long = "claim-file")]
-        claim_files: Vec<String>,
-        /// Write a SARIF 2.1.0 report file for CI code-scanning integration.
-        #[arg(long)]
-        sarif: Option<PathBuf>,
-        /// Print machine-readable JSON instead of plain text.
-        #[arg(long)]
-        json: bool,
-    },
+    Verify(Box<VerifyArgs>),
     /// Stage 0-2 Pre-Flight Gap Check and repo-grounded starter prompt suggestions.
-    Preflight {
-        /// Path to the Git repository (defaults to the current directory).
-        #[arg(default_value = ".")]
-        repo: PathBuf,
-        /// Task prompt to check for missing acceptance criteria or risky scope.
-        #[arg(long)]
-        prompt: Option<String>,
-        /// Show ready-to-paste starter prompts grounded in this repo's real files.
-        #[arg(long)]
-        suggest: bool,
-        /// Save the clarified spec and base SHA to `.bellhop/active-spec.json`.
-        #[arg(long)]
-        write_spec: bool,
-        /// Print machine-readable JSON instead of plain text.
-        #[arg(long)]
-        json: bool,
-    },
+    Preflight(Box<PreflightArgs>),
     /// Generate a `<2 KB` repo-reconciled `.bellhop/HANDOFF.md` for clean session resets.
-    Handoff {
-        /// Path to the Git repository (defaults to the current directory).
-        #[arg(default_value = ".")]
-        repo: PathBuf,
-        /// Plain-English next atomic step to preserve for the next session.
-        #[arg(long)]
-        next: Option<String>,
-        /// Run `verify` first and record the real pass/block status in the handoff.
-        #[arg(long)]
-        verify: bool,
-        /// Allow uncommitted changes when `--verify` is passed.
-        #[arg(long)]
-        allow_dirty: bool,
-        /// Print machine-readable JSON instead of plain text.
-        #[arg(long)]
-        json: bool,
-    },
+    Handoff(Box<HandoffArgs>),
     /// Verify `verified_at: <sha>` anchors and backticked repo paths/symbols in Markdown docs.
     CheckClaims {
         /// Markdown files to check (defaults to `WORK_LOG.md` and `docs/adr/*.md`).
@@ -162,26 +81,7 @@ enum Commands {
         json: bool,
     },
     /// Append a plain-English, SHA-anchored entry to `WORK_LOG.md` from real Git commits.
-    Digest {
-        /// Path to the Git repository (defaults to the current directory).
-        #[arg(default_value = ".")]
-        repo: PathBuf,
-        /// Heading for this `WORK_LOG.md` entry.
-        #[arg(long)]
-        title: String,
-        /// Base commit or branch to summarize commits from.
-        #[arg(long)]
-        base: Option<String>,
-        /// Optional one-line plain-English summary of what changed and why.
-        #[arg(long)]
-        summary: Option<String>,
-        /// Rejected alternative to record for future sessions (repeatable).
-        #[arg(long = "rejected")]
-        rejected: Vec<String>,
-        /// Print machine-readable JSON instead of plain text.
-        #[arg(long)]
-        json: bool,
-    },
+    Digest(Box<DigestArgs>),
     /// Audit env/API-key leaks, `.env` tracking, invisible-Unicode rules, `W01`–`W07` waste warnings, and optional `selftest`.
     Doctor {
         /// Path to the Git repository (defaults to the current directory).
@@ -242,64 +142,9 @@ enum Commands {
         action: WorktreeAction,
     },
     /// Delegate a task to a role/provider inside an isolated worktree under the billing firewall.
-    Delegate {
-        /// Short task identifier (used to name the isolated worktree and branch).
-        task_id: String,
-        /// Instructions for the delegated worker.
-        #[arg(long)]
-        prompt: String,
-        /// Role to route this task to (`lead`, `builder`, `fast-helper`, `blind-reviewer`, `rescue`).
-        #[arg(long, value_enum, default_value_t = CliRole::Builder)]
-        role: CliRole,
-        /// Explicit provider name from `config.toml` (overrides role routing).
-        #[arg(long)]
-        provider: Option<String>,
-        /// Execution scope (`read-only` or `worktree-write` in an isolated branch).
-        #[arg(long, value_enum, default_value_t = CliScope::ReadOnly)]
-        scope: CliScope,
-        /// Explicit model override for the delegated worker.
-        #[arg(long)]
-        model: Option<String>,
-        /// Explicit reasoning effort override for the delegated worker (`low|medium|high|xhigh`).
-        #[arg(long)]
-        effort: Option<String>,
-        /// Base branch or ref for new worktrees (useful for continuing an existing task branch).
-        #[arg(long)]
-        from_branch: Option<String>,
-        /// Maximum seconds to let the worker run before terminating its process group.
-        #[arg(long, default_value_t = 1800)]
-        timeout: u64,
-        /// Path to the Git repository (defaults to the current directory).
-        #[arg(long, default_value = ".")]
-        repo: PathBuf,
-        /// Print machine-readable JSON instead of plain text.
-        #[arg(long)]
-        json: bool,
-    },
+    Delegate(Box<DelegateArgs>),
     /// Run a `MARCH` information-asymmetric blind cross-family review on a diff.
-    Review {
-        /// Path to the Git repository (defaults to the current directory).
-        #[arg(default_value = ".")]
-        repo: PathBuf,
-        /// Base commit or branch to diff against for review.
-        #[arg(long)]
-        base: String,
-        /// Builder provider name (ensures reviewer uses a different model family).
-        #[arg(long)]
-        builder_provider: Option<String>,
-        /// Short task specification passed to the blind reviewer (no worker narrative).
-        #[arg(long)]
-        spec: Option<String>,
-        /// Print the stripped blind-review prompt and risk cues without calling a model.
-        #[arg(long)]
-        dry_run: bool,
-        /// Maximum seconds to wait for the reviewer model.
-        #[arg(long, default_value_t = 300)]
-        timeout: u64,
-        /// Print machine-readable JSON instead of plain text.
-        #[arg(long)]
-        json: bool,
-    },
+    Review(Box<ReviewArgs>),
     /// Rebase, re-verify via Truth Gate, and atomically CAS-land a task worktree onto target branch.
     Land {
         /// Task identifier whose worktree branch should be landed.
@@ -333,49 +178,228 @@ enum Commands {
         stop_mode: Option<CliStopMode>,
     },
     /// Install idempotent native hook entries into `.claude/`, `.codex/`, and `.agents/`/`~/.gemini/` (fast guardrails, not an OS sandbox).
-    InstallHooks {
-        /// Specific harness(es) to install hooks for (defaults to all supported harnesses).
-        #[arg(long = "harness", value_enum)]
-        harnesses: Vec<CliHookHarness>,
-        /// Install per-project or user-global (`--scope user`) hooks.
-        #[arg(long, value_enum, default_value_t = CliHookScope::Project)]
-        scope: CliHookScope,
-        /// Path to the Git repository (defaults to the current directory).
-        #[arg(long, default_value = ".")]
-        repo: PathBuf,
-        /// Explicit path to the `bellhop-ai` binary recorded in hook configs.
-        #[arg(long)]
-        binary: Option<PathBuf>,
-        /// Show which hook config files would change without writing to disk.
-        #[arg(long)]
-        dry_run: bool,
-        /// Print machine-readable JSON instead of plain text.
-        #[arg(long)]
-        json: bool,
-    },
+    InstallHooks(Box<InstallHooksArgs>),
     /// Send a `<= 2 KB` repo snapshot to your designated advisor role for read-only next-step guidance.
-    Advise {
-        /// Specific question for the read-only Meta-Advisor.
-        #[arg(long)]
-        question: String,
-        /// Explicit provider name from `config.toml` (defaults to a cross-family advisor).
-        #[arg(long)]
-        provider: Option<String>,
-        /// Build and print the `<= 2 KB` JSON packet without spending tokens.
-        #[arg(long)]
-        dry_run: bool,
-        /// Maximum seconds to wait for the advisor model.
-        #[arg(long, default_value_t = 120)]
-        timeout: u64,
-        /// Path to the Git repository (defaults to the current directory).
-        #[arg(long, default_value = ".")]
-        repo: PathBuf,
-        /// Print machine-readable JSON instead of plain text.
-        #[arg(long)]
-        json: bool,
-    },
+    Advise(Box<AdviseArgs>),
     /// Run the ultra-thin 3-tool `stdio` MCP server (`delegate`, `verify`, `handoff`) for GUI hosts.
     Mcp,
+}
+
+#[derive(Debug, Args)]
+struct VerifyArgs {
+    /// Path to the Git repository (defaults to the current directory).
+    #[arg(default_value = ".")]
+    repo: PathBuf,
+    /// Base branch, tag, or commit SHA to compare changes against.
+    #[arg(long)]
+    base: Option<String>,
+    /// Expected commit SHA or ref that HEAD must match.
+    #[arg(long)]
+    commit: Option<String>,
+    /// Allow `--commit` to resolve to an ancestor instead of exact HEAD.
+    #[arg(long)]
+    allow_non_head: bool,
+    /// Allow uncommitted working-tree edits during local iteration.
+    #[arg(long)]
+    allow_dirty: bool,
+    /// Verify in a fresh detached worktree so untracked local files (e.g. `.env`) do not interfere.
+    #[arg(long)]
+    clean: bool,
+    /// Verify a specific commit SHA or Git ref inside a fresh detached worktree.
+    #[arg(long = "ref")]
+    target_ref: Option<String>,
+    /// Run in strict fork-safe CI mode (reads `.bellhop.toml` from `--base` and writes SARIF/summary).
+    #[arg(long)]
+    ci: bool,
+    /// Run the test suite twice to catch flaky tests before landing.
+    #[arg(long)]
+    strict_flaky: bool,
+    /// Task type (`bugfix` also verifies the new regression test fails on `--base`).
+    #[arg(long, value_enum, default_value_t = CliTaskType::General)]
+    task_type: CliTaskType,
+    /// Human-TTY-only escape hatch to record an explicit unverified run (requires `--reason`).
+    #[arg(long, requires = "reason")]
+    unverified: bool,
+    /// Plain-English explanation (>=8 chars) recorded when using `--unverified`.
+    #[arg(long, requires = "unverified")]
+    reason: Option<String>,
+    /// Maximum seconds to wait for the test command before timing out.
+    #[arg(long, default_value_t = 300)]
+    timeout: u64,
+    /// File path the AI claimed to edit; fails if it differs from the real git diff (repeatable).
+    #[arg(long = "claim-file")]
+    claim_files: Vec<String>,
+    /// Write a SARIF 2.1.0 report file for CI code-scanning integration.
+    #[arg(long)]
+    sarif: Option<PathBuf>,
+    /// Print machine-readable JSON instead of plain text.
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Debug, Args)]
+struct PreflightArgs {
+    /// Path to the Git repository (defaults to the current directory).
+    #[arg(default_value = ".")]
+    repo: PathBuf,
+    /// Task prompt to check for missing acceptance criteria or risky scope.
+    #[arg(long)]
+    prompt: Option<String>,
+    /// Show ready-to-paste starter prompts grounded in this repo's real files.
+    #[arg(long)]
+    suggest: bool,
+    /// Save the clarified spec and base SHA to `.bellhop/active-spec.json`.
+    #[arg(long)]
+    write_spec: bool,
+    /// Print machine-readable JSON instead of plain text.
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Debug, Args)]
+struct HandoffArgs {
+    /// Path to the Git repository (defaults to the current directory).
+    #[arg(default_value = ".")]
+    repo: PathBuf,
+    /// Plain-English next atomic step to preserve for the next session.
+    #[arg(long)]
+    next: Option<String>,
+    /// Run `verify` first and record the real pass/block status in the handoff.
+    #[arg(long)]
+    verify: bool,
+    /// Allow uncommitted changes when `--verify` is passed.
+    #[arg(long)]
+    allow_dirty: bool,
+    /// Print machine-readable JSON instead of plain text.
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Debug, Args)]
+struct DigestArgs {
+    /// Path to the Git repository (defaults to the current directory).
+    #[arg(default_value = ".")]
+    repo: PathBuf,
+    /// Heading for this `WORK_LOG.md` entry.
+    #[arg(long)]
+    title: String,
+    /// Base commit or branch to summarize commits from.
+    #[arg(long)]
+    base: Option<String>,
+    /// Optional one-line plain-English summary of what changed and why.
+    #[arg(long)]
+    summary: Option<String>,
+    /// Rejected alternative to record for future sessions (repeatable).
+    #[arg(long = "rejected")]
+    rejected: Vec<String>,
+    /// Print machine-readable JSON instead of plain text.
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Debug, Args)]
+struct DelegateArgs {
+    /// Short task identifier (used to name the isolated worktree and branch).
+    task_id: String,
+    /// Instructions for the delegated worker.
+    #[arg(long)]
+    prompt: String,
+    /// Role to route this task to (`lead`, `builder`, `fast-helper`, `blind-reviewer`, `rescue`).
+    #[arg(long, value_enum, default_value_t = CliRole::Builder)]
+    role: CliRole,
+    /// Explicit provider name from `config.toml` (overrides role routing).
+    #[arg(long)]
+    provider: Option<String>,
+    /// Execution scope (`read-only` or `worktree-write` in an isolated branch).
+    #[arg(long, value_enum, default_value_t = CliScope::ReadOnly)]
+    scope: CliScope,
+    /// Explicit model override for the delegated worker.
+    #[arg(long)]
+    model: Option<String>,
+    /// Explicit reasoning effort override for the delegated worker (`low|medium|high|xhigh`).
+    #[arg(long)]
+    effort: Option<String>,
+    /// Base branch or ref for new worktrees (useful for continuing an existing task branch).
+    #[arg(long)]
+    from_branch: Option<String>,
+    /// Maximum seconds to let the worker run before terminating its process group.
+    #[arg(long, default_value_t = 1800)]
+    timeout: u64,
+    /// Path to the Git repository (defaults to the current directory).
+    #[arg(long, default_value = ".")]
+    repo: PathBuf,
+    /// Print machine-readable JSON instead of plain text.
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Debug, Args)]
+struct ReviewArgs {
+    /// Path to the Git repository (defaults to the current directory).
+    #[arg(default_value = ".")]
+    repo: PathBuf,
+    /// Base commit or branch to diff against for review.
+    #[arg(long)]
+    base: String,
+    /// Builder provider name (ensures reviewer uses a different model family).
+    #[arg(long)]
+    builder_provider: Option<String>,
+    /// Short task specification passed to the blind reviewer (no worker narrative).
+    #[arg(long)]
+    spec: Option<String>,
+    /// Print the stripped blind-review prompt and risk cues without calling a model.
+    #[arg(long)]
+    dry_run: bool,
+    /// Maximum seconds to wait for the reviewer model.
+    #[arg(long, default_value_t = 300)]
+    timeout: u64,
+    /// Print machine-readable JSON instead of plain text.
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Debug, Args)]
+struct InstallHooksArgs {
+    /// Specific harness(es) to install hooks for (defaults to all supported harnesses).
+    #[arg(long = "harness", value_enum)]
+    harnesses: Vec<CliHookHarness>,
+    /// Install per-project or user-global (`--scope user`) hooks.
+    #[arg(long, value_enum, default_value_t = CliHookScope::Project)]
+    scope: CliHookScope,
+    /// Path to the Git repository (defaults to the current directory).
+    #[arg(long, default_value = ".")]
+    repo: PathBuf,
+    /// Explicit path to the `bellhop-ai` binary recorded in hook configs.
+    #[arg(long)]
+    binary: Option<PathBuf>,
+    /// Show which hook config files would change without writing to disk.
+    #[arg(long)]
+    dry_run: bool,
+    /// Print machine-readable JSON instead of plain text.
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Debug, Args)]
+struct AdviseArgs {
+    /// Specific question for the read-only Meta-Advisor.
+    #[arg(long)]
+    question: String,
+    /// Explicit provider name from `config.toml` (defaults to a cross-family advisor).
+    #[arg(long)]
+    provider: Option<String>,
+    /// Build and print the `<= 2 KB` JSON packet without spending tokens.
+    #[arg(long)]
+    dry_run: bool,
+    /// Maximum seconds to wait for the advisor model.
+    #[arg(long, default_value_t = 120)]
+    timeout: u64,
+    /// Path to the Git repository (defaults to the current directory).
+    #[arg(long, default_value = ".")]
+    repo: PathBuf,
+    /// Print machine-readable JSON instead of plain text.
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -451,24 +475,25 @@ fn run(cli: Cli) -> Result<ExitCode> {
             json,
         } => cmd_init(repo, test_command, force, json),
         Commands::Trust { action } => run_trust(action),
-        Commands::Verify {
-            repo,
-            base,
-            commit,
-            allow_non_head,
-            allow_dirty,
-            clean,
-            target_ref,
-            ci,
-            strict_flaky,
-            task_type,
-            unverified,
-            reason,
-            timeout,
-            claim_files,
-            sarif,
-            json,
-        } => {
+        Commands::Verify(args) => {
+            let VerifyArgs {
+                repo,
+                base,
+                commit,
+                allow_non_head,
+                allow_dirty,
+                clean,
+                target_ref,
+                ci,
+                strict_flaky,
+                task_type,
+                unverified,
+                reason,
+                timeout,
+                claim_files,
+                sarif,
+                json,
+            } = *args;
             let is_human_tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
             let opts = VerifyOptions {
                 base_ref: base,
@@ -502,20 +527,24 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             Ok(ExitCode::from(report.exit_code()))
         }
-        Commands::Preflight {
-            repo,
-            prompt,
-            suggest,
-            write_spec,
-            json,
-        } => cmd_preflight(repo, prompt, suggest, write_spec, json),
-        Commands::Handoff {
-            repo,
-            next,
-            verify,
-            allow_dirty,
-            json,
-        } => {
+        Commands::Preflight(args) => {
+            let PreflightArgs {
+                repo,
+                prompt,
+                suggest,
+                write_spec,
+                json,
+            } = *args;
+            cmd_preflight(repo, prompt, suggest, write_spec, json)
+        }
+        Commands::Handoff(args) => {
+            let HandoffArgs {
+                repo,
+                next,
+                verify,
+                allow_dirty,
+                json,
+            } = *args;
             let verify_rep = if verify {
                 Some(verify_repo(
                     &repo,
@@ -542,14 +571,15 @@ fn run(cli: Cli) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Commands::CheckClaims { files, repo, json } => cmd_check_claims(files, repo, json),
-        Commands::Digest {
-            repo,
-            title,
-            base,
-            summary,
-            rejected,
-            json,
-        } => {
+        Commands::Digest(args) => {
+            let DigestArgs {
+                repo,
+                title,
+                base,
+                summary,
+                rejected,
+                json,
+            } = *args;
             let rep = write_work_log_digest(
                 &repo,
                 base.as_deref(),
@@ -609,40 +639,46 @@ fn run(cli: Cli) -> Result<ExitCode> {
         } => delegation::cmd_providers(detect, no_probe, json),
         Commands::Roles { resolved, json } => delegation::cmd_roles(resolved, json),
         Commands::Worktree { action } => delegation::cmd_worktree(action),
-        Commands::Delegate {
-            task_id,
-            prompt,
-            role,
-            provider,
-            scope,
-            model,
-            effort,
-            from_branch,
-            timeout,
-            repo,
-            json,
-        } => delegation::cmd_delegate(
-            task_id,
-            prompt,
-            role,
-            provider,
-            scope,
-            model,
-            effort,
-            from_branch,
-            timeout,
-            repo,
-            json,
-        ),
-        Commands::Review {
-            repo,
-            base,
-            builder_provider,
-            spec,
-            dry_run,
-            timeout,
-            json,
-        } => delegation::cmd_review(repo, base, builder_provider, spec, dry_run, timeout, json),
+        Commands::Delegate(args) => {
+            let DelegateArgs {
+                task_id,
+                prompt,
+                role,
+                provider,
+                scope,
+                model,
+                effort,
+                from_branch,
+                timeout,
+                repo,
+                json,
+            } = *args;
+            delegation::cmd_delegate(
+                task_id,
+                prompt,
+                role,
+                provider,
+                scope,
+                model,
+                effort,
+                from_branch,
+                timeout,
+                repo,
+                json,
+            )
+        }
+        Commands::Review(args) => {
+            let ReviewArgs {
+                repo,
+                base,
+                builder_provider,
+                spec,
+                dry_run,
+                timeout,
+                json,
+            } = *args;
+            delegation::cmd_review(repo, base, builder_provider, spec, dry_run, timeout, json)
+        }
         Commands::Land {
             task_id,
             target,
@@ -656,22 +692,28 @@ fn run(cli: Cli) -> Result<ExitCode> {
             repo,
             stop_mode,
         } => hooks::cmd_hook(harness, event, repo, stop_mode),
-        Commands::InstallHooks {
-            harnesses,
-            scope,
-            repo,
-            binary,
-            dry_run,
-            json,
-        } => hooks::cmd_install_hooks(harnesses, scope, repo, binary, dry_run, json),
-        Commands::Advise {
-            question,
-            provider,
-            dry_run,
-            timeout,
-            repo,
-            json,
-        } => delegation::cmd_advise(repo, question, provider, dry_run, timeout, json),
+        Commands::InstallHooks(args) => {
+            let InstallHooksArgs {
+                harnesses,
+                scope,
+                repo,
+                binary,
+                dry_run,
+                json,
+            } = *args;
+            hooks::cmd_install_hooks(harnesses, scope, repo, binary, dry_run, json)
+        }
+        Commands::Advise(args) => {
+            let AdviseArgs {
+                question,
+                provider,
+                dry_run,
+                timeout,
+                repo,
+                json,
+            } = *args;
+            delegation::cmd_advise(repo, question, provider, dry_run, timeout, json)
+        }
         Commands::Mcp => mcp::cmd_mcp(),
     }
 }
