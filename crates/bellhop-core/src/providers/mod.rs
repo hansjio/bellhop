@@ -68,13 +68,21 @@ pub fn run_provider(
     }
 
     let audit: BillingAudit = validate_billing_policy(entry)?;
-    let allowlist_env = build_allowlist_worker_env(entry)?;
+    let mut allowlist_env = build_allowlist_worker_env(entry)?;
 
     if entry.kind == ProviderKind::OpenaiCompatible {
         return local_http::run_openai_compatible(name, entry, req, &audit);
     }
 
     let scratch = TempDir::new()?;
+    if entry.kind == ProviderKind::Codex {
+        let codex_home = cli_adapters::prepare_ephemeral_codex_home(entry, req, scratch.path())?;
+        allowlist_env.retain(|(k, _)| k != "CODEX_HOME");
+        allowlist_env.push((
+            "CODEX_HOME".to_string(),
+            codex_home.to_string_lossy().into_owned(),
+        ));
+    }
     let (argv, stdin_prompt) = cli_adapters::build_isolated_cli_argv(entry, req, scratch.path())?;
     let out = run_argv_allowlist_env(
         &argv,
