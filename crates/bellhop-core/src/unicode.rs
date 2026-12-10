@@ -62,6 +62,11 @@ pub fn collect_rules_files(repo_root: &Path) -> Vec<String> {
             walk_dir_files(repo_root, &dir, &mut files);
         }
     }
+    let discovered = crate::config::discover_repo_instructions(repo_root);
+    files.extend(discovered.agents_md);
+    files.extend(discovered.claude_md);
+    files.extend(discovered.gemini_md);
+    files.extend(discovered.skill_md);
     files.sort();
     files.dedup();
     files

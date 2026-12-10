@@ -13,10 +13,10 @@ pub const SCHEMA_VERSION: u32 = 1;
 
 /// Default file/glob patterns guarded against unauthorized AI edits.
 pub const DEFAULT_PROTECTED_PATHS: &[&str] = &[
-    "AGENTS.md",
-    "CLAUDE.md",
-    "GEMINI.md",
-    "SKILL.md",
+    "**/AGENTS.md",
+    "**/CLAUDE.md",
+    "**/GEMINI.md",
+    "**/SKILL.md",
     ".bellhop.toml",
     ".agents/**",
     ".claude/**",
@@ -239,6 +239,42 @@ pub fn discover_repo_instructions(repo_root: &Path) -> RepoInstructions {
     if repo_root.join("SKILL.md").is_file() {
         out.skill_md.push("SKILL.md".to_string());
     }
+
+    // Also discover 1-level subpackage instruction files (e.g. `web/AGENTS.md`).
+    if let Ok(entries) = std::fs::read_dir(repo_root) {
+        let mut subdirs: Vec<String> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let ft = entry.file_type().ok()?;
+                if !ft.is_dir() || ft.is_symlink() {
+                    return None;
+                }
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.starts_with('.')
+                    || matches!(
+                        name.as_str(),
+                        "target" | "node_modules" | "venv" | "__pycache__" | "dist" | "build"
+                    )
+                {
+                    return None;
+                }
+                Some(name)
+            })
+            .collect();
+        subdirs.sort();
+        for sub in subdirs {
+            for (file_name, bucket) in [
+                ("AGENTS.md", &mut out.agents_md),
+                ("CLAUDE.md", &mut out.claude_md),
+                ("GEMINI.md", &mut out.gemini_md),
+                ("SKILL.md", &mut out.skill_md),
+            ] {
+                if repo_root.join(&sub).join(file_name).is_file() {
+                    bucket.push(format!("{sub}/{file_name}"));
+                }
+            }
+        }
+    }
     for base in [".agents/skills", ".codex/skills", ".claude/skills"] {
         let dir = repo_root.join(base);
         if let Ok(entries) = std::fs::read_dir(&dir) {
@@ -283,6 +319,9 @@ pub fn infer_test_command(repo_root: &Path) -> String {
         || repo_root.join("pytest.ini").is_file()
         || repo_root.join("tests").is_dir()
     {
+        if let Some(py) = find_venv_python(repo_root) {
+            return format!("{py} -m pytest");
+        }
         return "python -m pytest".to_string();
     }
     if repo_root.join("package.json").is_file() {
@@ -292,6 +331,32 @@ pub fn infer_test_command(repo_root: &Path) -> String {
         return "go test ./...".to_string();
     }
     String::new()
+}
+
+fn find_venv_python(repo_root: &Path) -> Option<&'static str> {
+    #[cfg(windows)]
+    const CANDIDATES: &[&str] = &[
+        ".venv/Scripts/python.exe",
+        ".venv/bin/python",
+        ".venv/bin/python3",
+        "venv/Scripts/python.exe",
+        "venv/bin/python",
+        "venv/bin/python3",
+    ];
+    #[cfg(not(windows))]
+    const CANDIDATES: &[&str] = &[
+        ".venv/bin/python",
+        ".venv/bin/python3",
+        ".venv/Scripts/python.exe",
+        "venv/bin/python",
+        "venv/bin/python3",
+        "venv/Scripts/python.exe",
+    ];
+
+    CANDIDATES
+        .iter()
+        .copied()
+        .find(|rel| repo_root.join(rel).is_file())
 }
 
 #[cfg(test)]
@@ -368,5 +433,29 @@ zzz_bogus_key = true
         let py_dir = TempDir::new().unwrap();
         std::fs::write(py_dir.path().join("pyproject.toml"), "[project]\nname='x'\n").unwrap();
         assert_eq!(infer_test_command(py_dir.path()), "python -m pytest");
+
+        let venv_dir = TempDir::new().unwrap();
+        std::fs::write(venv_dir.path().join("pyproject.toml"), "[project]\nname='x'\n").unwrap();
+        #[cfg(windows)]
+        let rel_py = ".venv/Scripts/python.exe";
+        #[cfg(not(windows))]
+        let rel_py = ".venv/bin/python";
+        let py_bin = venv_dir.path().join(rel_py);
+        std::fs::create_dir_all(py_bin.parent().unwrap()).unwrap();
+        std::fs::write(&py_bin, "").unwrap();
+        assert_eq!(infer_test_command(venv_dir.path()), format!("{rel_py} -m pytest"));
+    }
+
+    #[test]
+    fn discovers_nested_one_level_agents_md() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join("AGENTS.md"), "# root").unwrap();
+        std::fs::create_dir_all(dir.path().join("web")).unwrap();
+        std::fs::write(dir.path().join("web/AGENTS.md"), "# web").unwrap();
+        std::fs::create_dir_all(dir.path().join("node_modules/pkg")).unwrap();
+        std::fs::write(dir.path().join("node_modules/AGENTS.md"), "# ignore").unwrap();
+
+        let found = discover_repo_instructions(dir.path());
+        assert_eq!(found.agents_md, vec!["AGENTS.md", "web/AGENTS.md"]);
     }
 }

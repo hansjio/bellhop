@@ -15,7 +15,7 @@ use serde::Serialize;
 
 use crate::config::{GitAttribution, ProjectConfig};
 use crate::git::GitRunner;
-use crate::test_normalizer::{TestReceipt, execute_and_normalize};
+use crate::test_normalizer::{TestReceipt, execute_and_normalize_in_worktree};
 use crate::trust::ApprovalStore;
 use crate::unicode::scan_repo_rules;
 use crate::{BellhopError, Result};
@@ -388,25 +388,32 @@ fn execute_trusted_tests(
         return Ok(None);
     }
 
+    let common_root = git.common_repo_root();
     if !opts.ci_mode {
         let store = match &opts.approvals_path {
             Some(p) => ApprovalStore::at_path(p),
             None => ApprovalStore::default_store()?,
         };
         if let Err(e) = store.require_approved(repo_root, test_cmd) {
-            if opts.prompt_trust_if_interactive
-                && opts.is_human_tty
-                && prompt_for_command_approval(repo_root, test_cmd)
-            {
-                store.approve(repo_root, test_cmd)?;
-            } else {
-                hard_blocks.push(GateFinding {
-                    rule_id: "untrusted_command".into(),
-                    message: e.to_string(),
-                    file: Some(".bellhop.toml".into()),
-                    line: None,
-                });
-                return Ok(None);
+            let approved_on_main = common_root
+                .as_deref()
+                .and_then(|main_root| store.check(main_root, test_cmd).ok())
+                .is_some_and(|status| status.approved);
+            if !approved_on_main {
+                if opts.prompt_trust_if_interactive
+                    && opts.is_human_tty
+                    && prompt_for_command_approval(repo_root, test_cmd)
+                {
+                    store.approve(repo_root, test_cmd)?;
+                } else {
+                    hard_blocks.push(GateFinding {
+                        rule_id: "untrusted_command".into(),
+                        message: e.to_string(),
+                        file: Some(".bellhop.toml".into()),
+                        line: None,
+                    });
+                    return Ok(None);
+                }
             }
         }
     }
@@ -415,8 +422,9 @@ fn execute_trusted_tests(
         eprintln!("Running {test_cmd}...");
         let _ = std::io::stderr().flush();
     }
-    let receipt = execute_and_normalize(
+    let receipt = execute_and_normalize_in_worktree(
         repo_root,
+        common_root.as_deref(),
         test_cmd,
         Some(Duration::from_secs(opts.timeout_secs)),
     )?;
@@ -427,8 +435,9 @@ fn execute_trusted_tests(
             eprintln!("Running {test_cmd} (flaky re-check)...");
             let _ = std::io::stderr().flush();
         }
-        let second = execute_and_normalize(
+        let second = execute_and_normalize_in_worktree(
             repo_root,
+            common_root.as_deref(),
             test_cmd,
             Some(Duration::from_secs(opts.timeout_secs)),
         )?;

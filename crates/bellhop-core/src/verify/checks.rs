@@ -1,6 +1,6 @@
 //! Deterministic Tier-1 Hard Block and Tier-2 Advisory check implementations.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
 
@@ -10,7 +10,9 @@ use tempfile::TempDir;
 
 use crate::config::ProjectConfig;
 use crate::git::GitRunner;
-use crate::test_normalizer::{TestReceipt, TestRunnerKind, execute_and_normalize};
+use crate::test_normalizer::{
+    TestReceipt, TestRunnerKind, execute_and_normalize_in_worktree,
+};
 use crate::{BellhopError, Result};
 
 use super::{GateFinding, VerifyOptions, push_advisory};
@@ -100,15 +102,43 @@ pub(super) fn check_protected_paths(
         BellhopError::Config(format!("Failed to build protected_paths globs: {e}"))
     })?;
 
+    let mut grouped: BTreeMap<usize, Vec<String>> = BTreeMap::new();
     for f in changed_files {
-        if protected_glob.is_match(f) {
-            hard_blocks.push(GateFinding {
-                rule_id: "protected_path_edit".into(),
-                message: format!("Protected file modified: '{f}'."),
-                file: Some(f.clone()),
-                line: None,
-            });
+        let norm = f.replace('\\', "/");
+        let matches = protected_glob.matches(&norm);
+        if let Some(&pat_idx) = matches.first() {
+            grouped.entry(pat_idx).or_default().push(f.clone());
         }
+    }
+
+    for (pat_idx, files) in grouped {
+        let pattern = &patterns[pat_idx];
+        let message = if files.len() == 1 {
+            format!("Protected file modified: '{}'.", files[0])
+        } else {
+            const PREVIEW_LIMIT: usize = 3;
+            let preview: Vec<&str> = files.iter().take(PREVIEW_LIMIT).map(String::as_str).collect();
+            let extra = files.len().saturating_sub(PREVIEW_LIMIT);
+            if extra > 0 {
+                format!(
+                    "Protected files modified matching '{pattern}' ({} files): {}, ... (+{extra} more).",
+                    files.len(),
+                    preview.join(", ")
+                )
+            } else {
+                format!(
+                    "Protected files modified matching '{pattern}' ({} files): {}.",
+                    files.len(),
+                    preview.join(", ")
+                )
+            }
+        };
+        hard_blocks.push(GateFinding {
+            rule_id: "protected_path_edit".into(),
+            message,
+            file: files.first().cloned(),
+            line: None,
+        });
     }
     Ok(())
 }
@@ -498,8 +528,12 @@ pub(super) fn verify_bugfix_fails_on_base(
         }
     }
 
-    let base_receipt =
-        execute_and_normalize(&wt_dir, base_cmd, Some(Duration::from_secs(timeout_secs)))?;
+    let base_receipt = execute_and_normalize_in_worktree(
+        &wt_dir,
+        Some(repo_root),
+        base_cmd,
+        Some(Duration::from_secs(timeout_secs)),
+    )?;
     if base_receipt.is_valid_pass() {
         hard_blocks.push(GateFinding {
             rule_id: "bugfix_passed_on_base".into(),
@@ -512,4 +546,41 @@ pub(super) fn verify_bugfix_fails_on_base(
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::DEFAULT_PROTECTED_PATHS;
+
+    #[test]
+    fn protected_paths_catch_nested_agents_md_and_group_bulk_matches() {
+        let patterns: Vec<String> = DEFAULT_PROTECTED_PATHS
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        let mut changed = vec![
+            "AGENTS.md".to_string(),
+            "web/AGENTS.md".to_string(),
+            "services/api/AGENTS.md".to_string(),
+            "src/lib.rs".to_string(),
+        ];
+        for i in 1..=10 {
+            changed.push(format!(".agents/queue/tasks/task_{i:02}.md"));
+        }
+
+        let mut blocks = Vec::new();
+        check_protected_paths(&patterns, &changed, &mut blocks).unwrap();
+
+        assert_eq!(blocks.len(), 2);
+        assert!(blocks[0].message.contains("**/AGENTS.md"));
+        assert!(blocks[0].message.contains("(3 files)"));
+        assert!(blocks[0].message.contains("AGENTS.md"));
+        assert!(blocks[0].message.contains("web/AGENTS.md"));
+        assert!(blocks[0].message.contains("services/api/AGENTS.md"));
+
+        assert!(blocks[1].message.contains(".agents/**"));
+        assert!(blocks[1].message.contains("(10 files)"));
+        assert!(blocks[1].message.contains("(+7 more)"));
+    }
 }

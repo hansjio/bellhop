@@ -464,3 +464,63 @@ fn emits_non_blocking_scope_expansion_advisory_above_10_files() {
         .iter()
         .any(|a| a.rule_id == "scope_expansion_warning"));
 }
+
+#[test]
+fn blocks_nested_agents_md_edits() {
+    let repo = TestRepo::new("");
+    std::fs::create_dir_all(repo.root().join("web")).unwrap();
+    std::fs::write(repo.root().join("web/AGENTS.md"), "# Nested rules override\n").unwrap();
+    repo.commit_all("add nested agents file");
+
+    let rep = verify_repo(repo.root(), &repo.default_opts()).unwrap();
+    assert_eq!(rep.status, VerifyStatus::Blocked);
+    assert!(rep
+        .hard_blocks
+        .iter()
+        .any(|b| b.rule_id == "protected_path_edit" && b.message.contains("web/AGENTS.md")));
+}
+
+#[test]
+fn linked_worktree_inherits_main_repo_trust_and_resolves_relative_tool() {
+    #[cfg(windows)]
+    let rel_tool = ".venv/Scripts/check_tool.cmd";
+    #[cfg(not(windows))]
+    let rel_tool = ".venv/bin/check_tool";
+
+    let repo = TestRepo::new(rel_tool);
+
+    let tool_path = repo.root().join(rel_tool);
+    std::fs::create_dir_all(tool_path.parent().unwrap()).unwrap();
+    #[cfg(windows)]
+    std::fs::write(&tool_path, "@echo off\r\necho ok\r\n").unwrap();
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(&tool_path, "#!/bin/sh\necho ok\n").unwrap();
+        std::fs::set_permissions(&tool_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let wt_parent = TempDir::new().unwrap();
+    let wt_dir = wt_parent.path().join("wt");
+    let wt_str = wt_dir.to_string_lossy().into_owned();
+    repo.git
+        .run_checked(&["worktree", "add", "-b", "wt-branch", &wt_str])
+        .unwrap();
+
+    // Note: `.venv/` does not exist in `wt_dir`, and `wt_dir` was never approved directly.
+    let rep = verify_repo(&wt_dir, &repo.default_opts()).unwrap();
+    assert_eq!(
+        rep.status,
+        VerifyStatus::Passed,
+        "unexpected blocks: {:?}",
+        rep.hard_blocks
+    );
+    assert_eq!(
+        rep.test_receipt.as_ref().map(|r| r.exit_code),
+        Some(0)
+    );
+
+    let _ = repo
+        .git
+        .run_raw(&["worktree", "remove", "--force", &wt_str]);
+}

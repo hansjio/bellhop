@@ -138,6 +138,21 @@ impl GitRunner {
         self.resolve_ref("HEAD")
     }
 
+    /// Return the primary repository root when called inside a linked worktree
+    /// (resolved via `--git-common-dir`), or `None` on the main checkout.
+    pub fn common_repo_root(&self) -> Option<PathBuf> {
+        let raw = self.run_checked(&["rev-parse", "--git-common-dir"]).ok()?;
+        let common = PathBuf::from(raw.trim());
+        let abs = if common.is_absolute() {
+            common
+        } else {
+            self.repo_root.join(common)
+        };
+        let parent = abs.parent()?;
+        let canonical = dunce::canonicalize(parent).ok()?;
+        (canonical != self.repo_root).then_some(canonical)
+    }
+
     /// Resolve a Git revision/ref to its full commit/object SHA.
     pub fn resolve_ref(&self, rev: &str) -> Result<String> {
         let out = self.run_checked(&["rev-parse", "--verify", rev])?;

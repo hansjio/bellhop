@@ -97,6 +97,13 @@ pub fn build_isolated_cli_argv(
                 argv.push("-m".into());
                 argv.push(model.to_string());
             }
+            if !entry.effort.trim().is_empty() {
+                argv.push("-c".into());
+                argv.push(format!(
+                    "model_reasoning_effort=\"{}\"",
+                    entry.effort.trim()
+                ));
+            }
             argv.extend(entry.extra_args.iter().cloned());
             argv.push("-".into());
             stdin_prompt = Some(req.prompt.clone());
@@ -139,6 +146,13 @@ pub fn build_isolated_cli_argv(
             if !model.is_empty() {
                 argv.push("-m".into());
                 argv.push(model.to_string());
+            }
+            if !entry.effort.trim().is_empty() {
+                argv.push("-c".into());
+                argv.push(format!(
+                    "model_reasoning_effort=\"{}\"",
+                    entry.effort.trim()
+                ));
             }
             argv.extend(entry.extra_args.iter().cloned());
             argv.push("-p".into());
@@ -196,6 +210,30 @@ mod tests {
                 "missing {expected_flag} in {argv:?}"
             );
         }
+
+        let codex_with_effort = ProviderEntry {
+            kind: ProviderKind::Codex,
+            auth_route: AuthRoute::Subscription,
+            billing_mode: BillingMode::IncludedOnly,
+            overage_policy: OveragePolicy::ForbidOverage,
+            command: "echo".into(),
+            base_url: String::new(),
+            api_key_env: String::new(),
+            model: "gpt-5".into(),
+            effort: "high".into(),
+            scopes: vec![WorkerScope::ReadOnly],
+            quota_remaining: "unknown".into(),
+            enabled: true,
+            extra_args: Vec::new(),
+        };
+        let (codex_argv, _) =
+            build_isolated_cli_argv(&codex_with_effort, &req, scratch.path()).unwrap();
+        assert!(
+            codex_argv
+                .windows(2)
+                .any(|w| w[0] == "-c" && w[1] == "model_reasoning_effort=\"high\""),
+            "missing codex effort config override in {codex_argv:?}"
+        );
     }
 
     #[test]
