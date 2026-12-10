@@ -7,6 +7,7 @@
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -102,55 +103,66 @@ fn run_argv_with_env_mode(
         BellhopError::Process(format!("Failed to spawn '{}': {e}", argv[0]))
     })?;
 
-    let mut stdout_pipe = child.stdout().take();
-    let mut stderr_pipe = child.stderr().take();
-
-    let stdout_thread = thread::spawn(move || read_pipe(stdout_pipe.take()));
-    let stderr_thread = thread::spawn(move || read_pipe(stderr_pipe.take()));
-    let stdin_thread = if let Some(input) = stdin_text
+    let stdout_reader = spawn_pipe_reader(child.stdout().take());
+    let stderr_reader = spawn_pipe_reader(child.stderr().take());
+    let stdin_worker = if let Some(input) = stdin_text
         && let Some(mut child_stdin) = child.stdin().take()
     {
         let bytes = input.as_bytes().to_vec();
-        Some(thread::spawn(move || {
+        let (tx, rx) = mpsc::channel();
+        let handle = thread::spawn(move || {
             let _ = child_stdin.write_all(&bytes);
             drop(child_stdin);
-        }))
+            let _ = tx.send(());
+        });
+        Some((handle, rx))
     } else {
         None
     };
 
     let mut timed_out = false;
     let status = match timeout {
-        None => child
-            .wait()
-            .map_err(|e| BellhopError::Process(format!("Wait failed: {e}")))?,
+        None => Some(
+            child
+                .wait()
+                .map_err(|e| BellhopError::Process(format!("Wait failed: {e}")))?,
+        ),
         Some(limit) => loop {
             if let Some(done) = child
                 .try_wait()
                 .map_err(|e| BellhopError::Process(format!("try_wait failed: {e}")))?
             {
-                break done;
+                break Some(done);
             }
             if start.elapsed() >= limit {
                 timed_out = true;
                 let _ = child.kill();
-                break child
-                    .wait()
-                    .map_err(|e| BellhopError::Process(format!("Wait after kill failed: {e}")))?;
+                let _ = child.wait();
+                break None;
             }
             thread::sleep(Duration::from_millis(25));
         },
     };
 
-    if let Some(handle) = stdin_thread {
-        let _ = handle.join();
+    // Drop child (and its Win32 JobObject / process group handle) before draining pipes.
+    drop(child);
+
+    if let Some((handle, rx)) = stdin_worker {
+        if timed_out {
+            if rx.recv_timeout(Duration::from_millis(200)).is_ok() {
+                let _ = handle.join();
+            }
+        } else {
+            let _ = handle.join();
+        }
     }
-    let stdout = stdout_thread.join().unwrap_or_default();
-    let stderr = stderr_thread.join().unwrap_or_default();
+
+    let stdout = finish_pipe_reader(stdout_reader, timed_out);
+    let stderr = finish_pipe_reader(stderr_reader, timed_out);
     let exit_code = if timed_out {
         124
     } else {
-        status.code().unwrap_or(1)
+        status.and_then(|s| s.code()).unwrap_or(1)
     };
 
     Ok(ProcessOutput {
@@ -163,13 +175,44 @@ fn run_argv_with_env_mode(
     })
 }
 
-fn read_pipe<R: Read>(pipe: Option<R>) -> String {
-    let Some(mut reader) = pipe else {
+type PipeReaderState = (thread::JoinHandle<()>, mpsc::Receiver<()>, Arc<Mutex<Vec<u8>>>);
+
+fn spawn_pipe_reader<R: Read + Send + 'static>(pipe: Option<R>) -> Option<PipeReaderState> {
+    let mut reader = pipe?;
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let buf_clone = Arc::clone(&buf);
+    let (tx, rx) = mpsc::channel();
+    let handle = thread::spawn(move || {
+        let mut chunk = [0u8; 4096];
+        loop {
+            match reader.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if let Ok(mut guard) = buf_clone.lock() {
+                        guard.extend_from_slice(&chunk[..n]);
+                    }
+                }
+            }
+        }
+        let _ = tx.send(());
+    });
+    Some((handle, rx, buf))
+}
+
+fn finish_pipe_reader(reader: Option<PipeReaderState>, timed_out: bool) -> String {
+    let Some((handle, rx, buf)) = reader else {
         return String::new();
     };
-    let mut buf = Vec::new();
-    let _ = reader.read_to_end(&mut buf);
-    String::from_utf8_lossy(&buf).into_owned()
+    if timed_out {
+        // Bounded wait so escaped Windows MSIX/grandchild handles cannot hang the sidecar.
+        if rx.recv_timeout(Duration::from_millis(500)).is_ok() {
+            let _ = handle.join();
+        }
+    } else {
+        let _ = handle.join();
+    }
+    let bytes = buf.lock().map(|g| g.clone()).unwrap_or_default();
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 #[cfg(test)]

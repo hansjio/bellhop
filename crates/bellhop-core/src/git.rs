@@ -67,7 +67,7 @@ impl GitRunner {
         if out.status_code != 0 {
             let msg = non_empty_err(&out);
             return Err(BellhopError::Git(format!(
-                "Not a Git repository ('{}'): {msg}",
+                "Not a Git repository ('{}'): {msg}. Git acts as your undo net — run `git init` here to track diffs and enable `bellhop-ai verify`.",
                 start.display()
             )));
         }

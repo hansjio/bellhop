@@ -602,7 +602,7 @@ def test_fast_5():
     assert 5 + 5 == 10
 
 def test_slow():
-    time.sleep(10)
+    time.sleep(20)
     assert True
 "#,
     )
@@ -610,7 +610,7 @@ def test_slow():
     repo.commit_all("add slow test after fast tests");
 
     let mut opts = repo.default_opts();
-    opts.timeout_secs = 2;
+    opts.timeout_secs = 5;
     let rep = verify_repo(repo.root(), &opts).unwrap();
     assert_eq!(rep.status, VerifyStatus::Blocked);
     let rec = rep.test_receipt.as_ref().expect("receipt expected");

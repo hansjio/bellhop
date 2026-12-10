@@ -3,7 +3,7 @@
 An open-source (MIT) **local AI coding sidecar, Two-Tier Truth Gate, and `<2 KB` session handoff tool** built in pure Rust (`bellhop-core` + `bellhop-cli`; CLI executable `bellhop-ai`) to work alongside whichever AI coding harness you already use (`Claude`, `Codex`, `Antigravity`, `Cursor`, `Gemini CLI`, or local LLMs).
 
 > **Naming note:** The application and GitHub repository are **Bellhop**. The install package and CLI executable use `bellhop-ai` solely to avoid registry (`crates.io`/`PyPI`) and `$PATH` collisions with unrelated existing tools named `bellhop`.
-> **Project status (`v0.2.0` + `v0.3.0` Phases 3A–3C):** Core Truth Gate & `<2 KB` handoff (`v0.1`) plus cross-bucket delegation, billing/MCP firewall, short-path worktrees, blind review, and atomic CAS `land` (`v0.2.0`) are shipped; `v0.3.0` Phases 3A–3C (native hooks, thin 3-tool MCP, `verify --clean`, `advise`, `W01`–`W07` waste warnings, trust-safe `[roles]` + `.bellhop/local.toml` stealth overlay, managed-copy `loadout`, and dated `perks`) are implemented on `main` / PR #24, with Phase 3D (`Harbor` benchmarks, 3,500-commit FPR certification, `history.jsonl`/`stats`/`feedback`) remaining before tagging `v0.3.0`. See [`docs/DECISIONS.md`](docs/DECISIONS.md), [`docs/RESEARCH_SYNTHESIS.md`](docs/RESEARCH_SYNTHESIS.md), [`docs/V03_RESEARCH_SYNTHESIS.md`](docs/V03_RESEARCH_SYNTHESIS.md), [`docs/BLUEPRINT.md`](docs/BLUEPRINT.md), [`docs/REFERENCES.md`](docs/REFERENCES.md), and [`docs/OPEN_QUESTIONS.md`](docs/OPEN_QUESTIONS.md).
+> **Project status (`v0.2.0` + `v0.3.0` Phases 3A–3D):** Core Truth Gate & `<2 KB` handoff (`v0.1`) plus cross-bucket delegation, billing/MCP firewall, short-path worktrees, blind review, and atomic CAS `land` (`v0.2.0`) are shipped; `v0.3.0` Phases 3A–3D (native hooks, thin 3-tool MCP, `verify --clean`, `advise`, `W01`–`W07` waste warnings, trust-safe `[roles]` + `.bellhop/local.toml` stealth overlay, managed-copy `loadout`, dated `perks`, local `history.jsonl`/`stats`, scrubbed `feedback`, 0-token `fpr-check`, `eval/` harness, and `#22` no-git/beginner UX) are implemented pending 3-OS CI, full 3,500-commit FPR certification, and external dogfooding before tagging `v0.3.0`. See [`docs/DECISIONS.md`](docs/DECISIONS.md), [`docs/RESEARCH_SYNTHESIS.md`](docs/RESEARCH_SYNTHESIS.md), [`docs/V03_RESEARCH_SYNTHESIS.md`](docs/V03_RESEARCH_SYNTHESIS.md), [`docs/BLUEPRINT.md`](docs/BLUEPRINT.md), [`docs/REFERENCES.md`](docs/REFERENCES.md), and [`docs/OPEN_QUESTIONS.md`](docs/OPEN_QUESTIONS.md).
 
 ---
 
@@ -97,7 +97,7 @@ bellhop-ai review "<worktree-path>" --base main --builder-provider agy
 bellhop-ai land t01 --target main --delete-branch
 ```
 
-### `v0.3` Preview Commands (Phases 3A–3C)
+### `v0.3` Preview Commands (Phases 3A–3D)
 
 ```powershell
 # Install compiled native hooks (PreToolUse, Stop, PreCompact, SessionStart) for Claude/Codex/Agy
@@ -124,14 +124,34 @@ bellhop-ai loadout disable skills focus-skill
 
 # Dated offline subscription perks & capabilities advisor (local-execution vs cloud-execution)
 bellhop-ai perks --init
+
+# Local "With vs. Without Bellhop" scoreboard & per-model/harness drift (telemetry=OFF)
+bellhop-ai stats --by-model
+
+# Preview a scrubbed, zero-code/zero-path feedback packet (or log a false-positive override)
+bellhop-ai feedback --note "Optional context"
+bellhop-ai feedback --fp --rule-id test_forced_exit_zero
+
+# 0-token Tier-1 FPR replay across clean Git commits (target: k=0 over N>=3,500 => <=0.1% FPR)
+bellhop-ai fpr-check . --limit 3500
 ```
 
 ### Where Does Memory Live?
 
-- **`AGENTS.md` (and `CLAUDE.md` / `GEMINI.md`):** Permanent, concise project rules (kept under 200 lines / 8 KB).
-- **`.bellhop/HANDOFF.md`:** `<2 KB` right-now session pointer (`HEAD`, test status, pinned `Do-Not` constraints, and `--next` step).
-- **`.bellhop/local.toml`:** Stealth local-only overrides (`test_command`, `[roles]`, muted advisories) that stay untracked in OSS/team PRs.
-- **`docs/DECISIONS.md` & `WORK_LOG.md`:** Durable architectural decisions and SHA-anchored plain-English work digests checked by `check-claims`.
+```mermaid
+flowchart LR
+    R["AGENTS.md / CLAUDE.md<br/>Permanent Rules (<200 lines)"] --> S["Every AI Session"]
+    H[".bellhop/HANDOFF.md<br/>Right-Now Pointer (<=2 KB)"] --> S
+    B["docs/DECISIONS.md / GitHub Issues<br/>Optional Backlog & Why"] -. "Read when needed" .-> S
+```
+
+| File / Location | Role | Lifetime |
+|---|---|---|
+| **`AGENTS.md`** (or `CLAUDE.md` / `GEMINI.md`) | Permanent, concise repo rules & test workflow | Long-lived (committed) |
+| **`.bellhop/HANDOFF.md`** | `<2 KB` right-now pointer (`HEAD`, test status, pinned `Do-Not` rules, `--next` step) | Per-session reset (gitignored) |
+| **`docs/DECISIONS.md`** / **Issues** (plus `WORK_LOG.md`) | Optional backlog, architectural rationale, and SHA-anchored work log | Durable project history |
+
+- **Stealth / OSS mode (`.bellhop/local.toml`):** Local-only overrides (`test_command`, `[roles]`, muted advisories) that stay untracked in upstream team/OSS PRs.
 
 ---
 
@@ -150,7 +170,7 @@ bellhop-ai perks --init
 
 - **Not an OS kernel sandbox:** Git/worktree checks do not isolate `$HOME` or network access; run untrusted stranger repositories inside a container or VM.
 - **Not a semantic correctness oracle:** Passing tests never verify business logic or security design—human diff review remains essential.
-- **Current scope:** `v0.3.0` Phase 3D (`Harbor`/`ImpossibleBench` paired ablations, 3,500-commit Tier-1 FPR certification, local `history.jsonl` scoreboard, and scrubbed `feedback`), plus the native Desktop App (`v1.0`/`v2.0`), are staged next and not yet built.
+- **Current scope:** `v0.3.0` Phases 3A–3D (including `history.jsonl` / `stats`, scrubbed `feedback`, 0-token `fpr-check`, `eval/` benchmark scaffolds, and `#22` no-git/beginner UX) are implemented; live 3,500-commit external OSS corpus runs, paid `Harbor`/`ImpossibleBench` ablations, and the native Desktop App (`v1.0`/`v2.0`) remain staged next.
 
 ---
 
@@ -158,8 +178,9 @@ bellhop-ai perks --init
 
 | Folder | Contents |
 |---|---|
-| `crates/bellhop-core/` | Pure-Rust core library (`git`, `config`, `global_config`, `trust`, `firewall`, `worktree`, `providers`, `review`, `process`, `unicode`, `test_normalizer`, `verify`, `preflight`, `handoff`, `doctor`, `hooks`, `advise`, `waste`, `loadout`, `perks`) |
+| `crates/bellhop-core/` | Pure-Rust core library (`git`, `config`, `global_config`, `trust`, `firewall`, `worktree`, `providers`, `review`, `process`, `unicode`, `test_normalizer`, `verify`, `preflight`, `handoff`, `doctor`, `hooks`, `advise`, `waste`, `loadout`, `perks`, `scoreboard`) |
 | `crates/bellhop-cli/` | Thin `bellhop-ai` CLI binary and end-to-end integration tests |
+| `eval/` | Python 3.12+ benchmark harness (`run_fpr_corpus.py`, `run_paired_ablation.py`) kept strictly separate from Rust runtime |
 | `docs/` | Locked decisions ([`DECISIONS.md`](docs/DECISIONS.md)), research syntheses ([`RESEARCH_SYNTHESIS.md`](docs/RESEARCH_SYNTHESIS.md), [`V03_RESEARCH_SYNTHESIS.md`](docs/V03_RESEARCH_SYNTHESIS.md)), and staged blueprint ([`BLUEPRINT.md`](docs/BLUEPRINT.md)) |
 | `queue/`, `discovery/`, `templates/` | Legacy v0 Windows PowerShell scripts and starter templates (reference during migration) |
 | `tests/` | Legacy PowerShell kit and repo hygiene suite (`tests/test_kit.py`) |

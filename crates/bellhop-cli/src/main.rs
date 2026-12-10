@@ -4,6 +4,7 @@ mod delegation;
 mod hooks;
 mod mcp;
 mod phase3c;
+mod phase3d;
 
 use std::io::IsTerminal;
 use std::path::PathBuf;
@@ -17,6 +18,7 @@ use bellhop_core::global_config::GlobalConfig;
 use bellhop_core::handoff::{check_claims, generate_handoff, write_work_log_digest};
 use bellhop_core::init::init_repo;
 use bellhop_core::preflight::{PreflightStage, run_preflight};
+use bellhop_core::scoreboard::{HistoryEvent, HistoryEventKind, append_history_event};
 use bellhop_core::trust::ApprovalStore;
 use bellhop_core::verify::{TaskType, VerifyOptions, VerifyReport, VerifyStatus, verify_repo};
 use bellhop_core::waste::snooze_waste_warning;
@@ -194,6 +196,12 @@ enum Commands {
     },
     /// Show dated offline subscription perks (`local-execution` vs `cloud-execution`) and repo skills/MCPs.
     Perks(Box<phase3c::PerksArgs>),
+    /// Show your local "With vs. Without Bellhop" scoreboard and per-model/harness drift from `history.jsonl`.
+    Stats(Box<phase3d::StatsArgs>),
+    /// Preview or write a scrubbed, zero-code/zero-path aggregate feedback packet (and optionally log `--fp`).
+    Feedback(Box<phase3d::FeedbackArgs>),
+    /// Replay 0-token Tier-1 Truth Gate diff rules across clean Git commits and compute the 95% Clopper-Pearson FPR bound.
+    FprCheck(Box<phase3d::FprCheckArgs>),
 }
 
 #[derive(Debug, Args)]
@@ -530,6 +538,24 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 claimed_files: claim_files,
             };
             let report = verify_repo(&repo, &opts)?;
+            let mut ev = HistoryEvent::now(HistoryEventKind::Verify);
+            ev.tier1_verdict = Some(match report.status {
+                VerifyStatus::Passed => "passed".into(),
+                VerifyStatus::Blocked => "blocked".into(),
+                VerifyStatus::Unverified => "unverified".into(),
+            });
+            ev.tier1_rule_ids = report
+                .hard_blocks
+                .iter()
+                .map(|f| f.rule_id.clone())
+                .collect();
+            ev.tier2_rule_ids = report
+                .advisories
+                .iter()
+                .map(|f| f.rule_id.clone())
+                .collect();
+            ev.user_fp_override = report.status == VerifyStatus::Unverified;
+            let _ = append_history_event(None, &ev);
             if json {
                 println!("{}", serde_json::to_string_pretty(&report).unwrap());
             } else {
@@ -569,6 +595,18 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 None
             };
             let report = generate_handoff(&repo, next.as_deref(), verify_rep.as_ref())?;
+            let mut ev = HistoryEvent::now(HistoryEventKind::Handoff);
+            ev.handoff_bytes = Some(report.bytes);
+            if let Some(ref vr) = verify_rep {
+                ev.tier1_verdict = Some(match vr.status {
+                    VerifyStatus::Passed => "passed".into(),
+                    VerifyStatus::Blocked => "blocked".into(),
+                    VerifyStatus::Unverified => "unverified".into(),
+                });
+                ev.tier1_rule_ids = vr.hard_blocks.iter().map(|f| f.rule_id.clone()).collect();
+                ev.tier2_rule_ids = vr.advisories.iter().map(|f| f.rule_id.clone()).collect();
+            }
+            let _ = append_history_event(None, &ev);
             if json {
                 println!("{}", serde_json::to_string_pretty(&report).unwrap());
             } else {
@@ -728,6 +766,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Commands::Mcp => mcp::cmd_mcp(),
         Commands::Loadout { action } => phase3c::cmd_loadout(action),
         Commands::Perks(args) => phase3c::cmd_perks(*args),
+        Commands::Stats(args) => phase3d::cmd_stats(*args),
+        Commands::Feedback(args) => phase3d::cmd_feedback(*args),
+        Commands::FprCheck(args) => phase3d::cmd_fpr_check(*args),
     }
 }
 
@@ -770,7 +811,11 @@ fn cmd_init(
             );
         }
     }
-    if !json && !report.bellhop_dir_ignored {
+    if !json && !report.is_git_repo {
+        anstream::println!(
+            "  tip: This folder is not a Git repository yet — run `git init` so Bellhop can track diffs and give you an undo net."
+        );
+    } else if !json && !report.bellhop_dir_ignored {
         anstream::println!(
             "  warning: .bellhop/ is not ignored by Git — add `.bellhop/` to .gitignore so session handoffs and scratch files stay untracked."
         );
@@ -887,6 +932,11 @@ fn cmd_doctor(
         "  git: {}",
         rep.git_version.as_deref().unwrap_or("NOT FOUND")
     );
+    if rep.repo_root.is_none() {
+        anstream::println!(
+            "  repo: not a Git repository yet — run `git init` to create an undo net and enable diff/verify checks"
+        );
+    }
     if !rep.env_leaks.is_empty() {
         anstream::println!("  sensitive env vars visible (strip for subscription workers):");
         for e in &rep.env_leaks {

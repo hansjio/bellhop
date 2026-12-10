@@ -4,7 +4,12 @@
 //! Tier-2 Advisories inform human diff review without blocking alone.
 
 mod checks;
+mod fpr;
 mod output;
+
+pub use fpr::{
+    FprCheckOptions, FprFlaggedCommit, FprReport, clopper_pearson_upper_95, run_fpr_corpus,
+};
 
 use std::collections::BTreeSet;
 use std::io::{BufRead, Write};

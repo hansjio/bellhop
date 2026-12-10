@@ -16,7 +16,8 @@ use bellhop_core::providers::{
 use bellhop_core::review::{
     BlindVerdict, build_blind_review_bundle, run_blind_review_for_family,
 };
-use bellhop_core::verify::VerifyOptions;
+use bellhop_core::scoreboard::{HistoryEvent, HistoryEventKind, append_history_event};
+use bellhop_core::verify::{VerifyOptions, VerifyStatus};
 use bellhop_core::worktree::WorktreeManager;
 use bellhop_core::{BellhopError, Result};
 
@@ -354,11 +355,24 @@ pub fn cmd_delegate(
     let req = ProviderRequest {
         prompt,
         scope: worker_scope,
-        model_override: model,
-        effort_override: effort,
+        model_override: model.clone(),
+        effort_override: effort.clone(),
         timeout_secs: timeout,
     };
     let res = run_provider(prov_name, entry, &req, &wt.path)?;
+
+    let mut ev = HistoryEvent::now(HistoryEventKind::Delegate);
+    ev.provider = Some(res.provider.clone());
+    ev.model_requested = model.or_else(|| {
+        (!entry.model.trim().is_empty()).then(|| entry.model.trim().to_string())
+    });
+    ev.model_observed = (!res.model.trim().is_empty()).then(|| res.model.trim().to_string());
+    ev.effort_requested = effort.or_else(|| {
+        (!entry.effort.trim().is_empty()).then(|| entry.effort.trim().to_string())
+    });
+    ev.effort_observed = (!res.effort.trim().is_empty()).then(|| res.effort.trim().to_string());
+    ev.cooldown_hit = res.signal.starts_with("usage_limit_exceeded");
+    let _ = append_history_event(None, &ev);
 
     // Save WIP checkpoint automatically if worker hit quota cooldown.
     let wip_sha = if res.signal.starts_with("usage_limit_exceeded") {
@@ -446,6 +460,24 @@ pub fn cmd_review(
         timeout,
     )?;
 
+    let mut ev = HistoryEvent::now(HistoryEventKind::Review);
+    ev.provider = Some(res.reviewer_name.clone());
+    ev.model_requested = cfg
+        .providers
+        .get(&res.reviewer_name)
+        .and_then(|p| (!p.model.trim().is_empty()).then(|| p.model.trim().to_string()));
+    ev.effort_requested = cfg
+        .providers
+        .get(&res.reviewer_name)
+        .and_then(|p| (!p.effort.trim().is_empty()).then(|| p.effort.trim().to_string()));
+    ev.march_verdict = Some(match res.verdict {
+        BlindVerdict::Clean => "clean".into(),
+        BlindVerdict::BugFound => "bug_found".into(),
+        BlindVerdict::FlagSpecContradiction => "flag_spec_contradiction".into(),
+        BlindVerdict::ReviewerError => "reviewer_error".into(),
+    });
+    let _ = append_history_event(None, &ev);
+
     if json {
         println!("{}", serde_json::to_string_pretty(&res).unwrap());
     } else {
@@ -486,6 +518,16 @@ pub fn cmd_land(
         &VerifyOptions::default(),
     )?;
 
+    let mut ev = HistoryEvent::now(HistoryEventKind::Land);
+    ev.tier1_verdict = Some(match vrep.status {
+        VerifyStatus::Passed => "passed".into(),
+        VerifyStatus::Blocked => "blocked".into(),
+        VerifyStatus::Unverified => "unverified".into(),
+    });
+    ev.tier1_rule_ids = vrep.hard_blocks.iter().map(|f| f.rule_id.clone()).collect();
+    ev.tier2_rule_ids = vrep.advisories.iter().map(|f| f.rule_id.clone()).collect();
+    let _ = append_history_event(None, &ev);
+
     if json {
         let payload = serde_json::json!({
             "land": landed,
@@ -523,6 +565,17 @@ pub fn cmd_advise(
         dry_run,
         timeout,
     )?;
+    if !rep.dry_run {
+        let mut ev = HistoryEvent::now(HistoryEventKind::Advise);
+        ev.provider = Some(rep.provider.clone());
+        if let Some(ref res) = rep.result {
+            ev.model_observed = (!res.model.trim().is_empty()).then(|| res.model.trim().to_string());
+            ev.effort_observed =
+                (!res.effort.trim().is_empty()).then(|| res.effort.trim().to_string());
+            ev.cooldown_hit = res.signal.starts_with("usage_limit_exceeded");
+        }
+        let _ = append_history_event(None, &ev);
+    }
     if json {
         println!("{}", serde_json::to_string_pretty(&rep).unwrap());
     } else {
