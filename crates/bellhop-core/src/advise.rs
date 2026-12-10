@@ -9,6 +9,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
+use crate::config::ProjectConfig;
 use crate::git::GitRunner;
 use crate::global_config::{GlobalConfig, ProviderEntry, RoleKind, WorkerScope};
 use crate::providers::{ProviderRequest, ProviderResult, canonical_model_family, run_provider};
@@ -278,9 +279,10 @@ pub fn run_advise(
     timeout_secs: u64,
 ) -> Result<AdviseReport> {
     let (_, loaded) = GlobalConfig::load_or_default(None)?;
-    let cfg = loaded.config;
     let git = GitRunner::discover(repo_path)?;
     let repo_root = git.repo_root().to_path_buf();
+    let proj = ProjectConfig::load_from_repo(&repo_root)?;
+    let cfg = loaded.config.effective_with_project_roles(&proj.config.roles)?;
 
     let (_, packet_json) = build_advise_packet(&repo_root, question, verify_report, &cfg)?;
     let packet_bytes = packet_json.len();
@@ -460,6 +462,7 @@ mod tests {
             quota_remaining: "unknown".into(),
             enabled: true,
             extra_args: Vec::new(),
+            allow_repo_selection: None,
         };
 
         let mut cfg = GlobalConfig::default();

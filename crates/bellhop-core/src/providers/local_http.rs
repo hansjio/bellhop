@@ -215,6 +215,7 @@ mod tests {
             quota_remaining: "local".into(),
             enabled: true,
             extra_args: Vec::new(),
+            allow_repo_selection: None,
         };
         let req = ProviderRequest {
             prompt: "hi".into(),

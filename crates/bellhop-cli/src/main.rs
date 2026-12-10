@@ -3,6 +3,7 @@
 mod delegation;
 mod hooks;
 mod mcp;
+mod phase3c;
 
 use std::io::IsTerminal;
 use std::path::PathBuf;
@@ -129,6 +130,9 @@ enum Commands {
     },
     /// Show configured user role assignments (`lead`, `builder`, `fast_helper`, `blind_reviewer`, `rescue`).
     Roles {
+        /// Path to a repository whose `.bellhop.toml` `[roles]` overrides should be applied.
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
         /// Show resolved model and effort for each assigned provider.
         #[arg(long)]
         resolved: bool,
@@ -183,6 +187,13 @@ enum Commands {
     Advise(Box<AdviseArgs>),
     /// Run the ultra-thin 3-tool `stdio` MCP server (`delegate`, `verify`, `handoff`) for GUI hosts.
     Mcp,
+    /// Manage per-project skills, specs, and MCP packages as verified copies from `~/.bellhop/library/`.
+    Loadout {
+        #[command(subcommand)]
+        action: phase3c::LoadoutAction,
+    },
+    /// Show dated offline subscription perks (`local-execution` vs `cloud-execution`) and repo skills/MCPs.
+    Perks(Box<phase3c::PerksArgs>),
 }
 
 #[derive(Debug, Args)]
@@ -637,7 +648,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             no_probe,
             json,
         } => delegation::cmd_providers(detect, no_probe, json),
-        Commands::Roles { resolved, json } => delegation::cmd_roles(resolved, json),
+        Commands::Roles { repo, resolved, json } => delegation::cmd_roles(repo, resolved, json),
         Commands::Worktree { action } => delegation::cmd_worktree(action),
         Commands::Delegate(args) => {
             let DelegateArgs {
@@ -715,6 +726,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
             delegation::cmd_advise(repo, question, provider, dry_run, timeout, json)
         }
         Commands::Mcp => mcp::cmd_mcp(),
+        Commands::Loadout { action } => phase3c::cmd_loadout(action),
+        Commands::Perks(args) => phase3c::cmd_perks(*args),
     }
 }
 

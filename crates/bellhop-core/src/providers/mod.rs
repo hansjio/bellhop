@@ -237,6 +237,7 @@ pub fn detect_installed_providers(probe_local: bool) -> BTreeMap<String, Provide
                     quota_remaining: "unknown".to_string(),
                     enabled: true,
                     extra_args: Vec::new(),
+                    allow_repo_selection: None,
                 },
             );
         }
@@ -265,6 +266,7 @@ pub fn detect_installed_providers(probe_local: bool) -> BTreeMap<String, Provide
                         quota_remaining: "local".to_string(),
                         enabled: true,
                         extra_args: Vec::new(),
+                        allow_repo_selection: None,
                     },
                 );
             }

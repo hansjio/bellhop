@@ -9,6 +9,8 @@ pub mod global_config;
 pub mod handoff;
 pub mod hooks;
 pub mod init;
+pub mod loadout;
+pub mod perks;
 pub mod preflight;
 pub mod process;
 pub mod providers;

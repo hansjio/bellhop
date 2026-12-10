@@ -45,7 +45,46 @@ const KNOWN_PROJECT_KEYS: &[&str] = &[
     "protected_paths",
     "muted_advisories",
     "stop_hook_mode",
+    "roles",
 ];
+
+const FORBIDDEN_PROJECT_KEYS: &[&str] = &[
+    "command",
+    "args",
+    "env",
+    "base_url",
+    "hooks",
+    "providers",
+    "api_key_env",
+];
+
+/// Trust-safe per-project role ordering overrides referencing ONLY symbolic profile IDs
+/// defined in user-global `config.toml` (`#[serde(deny_unknown_fields)]`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectRoleOverrides {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lead: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub builder: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fast_helper: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blind_reviewer: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rescue: Vec<String>,
+}
+
+impl ProjectRoleOverrides {
+    /// Returns `true` when no role lists are overridden.
+    pub fn is_empty(&self) -> bool {
+        self.lead.is_empty()
+            && self.builder.is_empty()
+            && self.fast_helper.is_empty()
+            && self.blind_reviewer.is_empty()
+            && self.rescue.is_empty()
+    }
+}
 
 /// Controls whether `Stop` hooks run fast deterministic checks (`fast`, `<1s`)
 /// or also execute `test_command` (`full`).
@@ -99,6 +138,8 @@ pub struct ProjectConfig {
     pub muted_advisories: Vec<String>,
     #[serde(default)]
     pub stop_hook_mode: StopHookMode,
+    #[serde(default, skip_serializing_if = "ProjectRoleOverrides::is_empty")]
+    pub roles: ProjectRoleOverrides,
 }
 
 /// Result of parsing `.bellhop.toml`, including non-fatal typo/unknown-key hints.
@@ -132,6 +173,7 @@ impl Default for ProjectConfig {
             protected_paths: default_protected_paths(),
             muted_advisories: Vec::new(),
             stop_hook_mode: StopHookMode::Fast,
+            roles: ProjectRoleOverrides::default(),
         }
     }
 }
@@ -178,6 +220,15 @@ impl ProjectConfig {
             )));
         }
 
+        for key in &ignored {
+            let leaf = key.rsplit('.').next().unwrap_or(key);
+            if FORBIDDEN_PROJECT_KEYS.contains(&leaf) {
+                return Err(BellhopError::Config(format!(
+                    "Forbidden executable/provider key '{key}' in .bellhop.toml (project config cannot define commands, env, endpoints, hooks, or providers)."
+                )));
+            }
+        }
+
         let warnings = ignored
             .into_iter()
             .map(|key| format_unknown_key_warning(&key))
@@ -192,17 +243,29 @@ impl ProjectConfig {
             .map_err(|e| BellhopError::Config(format!("Failed to serialize .bellhop.toml: {e}")))
     }
 
-    /// Load `<repo>/.bellhop.toml`, or return defaults if the file is absent.
+    /// Load `<repo>/.bellhop.toml`, or return defaults if the file is absent,
+    /// then overlay any stealth `<repo>/.bellhop/local.toml` overrides.
     pub fn load_from_repo(repo_root: &Path) -> Result<LoadedProjectConfig> {
         let cfg_path = repo_root.join(".bellhop.toml");
-        if !cfg_path.is_file() {
-            return Ok(LoadedProjectConfig {
+        let mut loaded = if !cfg_path.is_file() {
+            LoadedProjectConfig {
                 config: ProjectConfig::default(),
                 warnings: Vec::new(),
-            });
+            }
+        } else {
+            let text = std::fs::read_to_string(&cfg_path)?;
+            Self::parse_str(&text)?
+        };
+
+        let local_path = repo_root.join(".bellhop").join("local.toml");
+        if local_path.is_file() {
+            let local_text = std::fs::read_to_string(&local_path)?;
+            let local = Self::parse_str(&local_text)?;
+            overlay_local_config(&mut loaded.config, &local.config, &local_text);
+            loaded.warnings.extend(local.warnings);
         }
-        let text = std::fs::read_to_string(&cfg_path)?;
-        Self::parse_str(&text)
+
+        Ok(loaded)
     }
 
     /// Write `<repo>/.bellhop.toml`.
@@ -211,6 +274,38 @@ impl ProjectConfig {
         let serialized = self.to_toml_string()?;
         std::fs::write(&cfg_path, serialized)?;
         Ok(cfg_path)
+    }
+}
+
+fn overlay_local_config(base: &mut ProjectConfig, local: &ProjectConfig, local_text: &str) {
+    if !local.test_command.trim().is_empty() {
+        base.test_command = local.test_command.clone();
+    }
+    if !local.base_test_command.trim().is_empty() {
+        base.base_test_command = local.base_test_command.clone();
+    }
+    if !local.roles.lead.is_empty() {
+        base.roles.lead = local.roles.lead.clone();
+    }
+    if !local.roles.builder.is_empty() {
+        base.roles.builder = local.roles.builder.clone();
+    }
+    if !local.roles.fast_helper.is_empty() {
+        base.roles.fast_helper = local.roles.fast_helper.clone();
+    }
+    if !local.roles.blind_reviewer.is_empty() {
+        base.roles.blind_reviewer = local.roles.blind_reviewer.clone();
+    }
+    if !local.roles.rescue.is_empty() {
+        base.roles.rescue = local.roles.rescue.clone();
+    }
+    for muted in &local.muted_advisories {
+        if !base.muted_advisories.contains(muted) {
+            base.muted_advisories.push(muted.clone());
+        }
+    }
+    if local.stop_hook_mode != StopHookMode::Fast || local_text.contains("stop_hook_mode") {
+        base.stop_hook_mode = local.stop_hook_mode;
     }
 }
 
@@ -471,5 +566,54 @@ zzz_bogus_key = true
 
         let found = discover_repo_instructions(dir.path());
         assert_eq!(found.agents_md, vec!["AGENTS.md", "web/AGENTS.md"]);
+    }
+
+    #[test]
+    fn parses_project_roles_and_rejects_forbidden_executable_keys() {
+        let ok = ProjectConfig::parse_str(
+            r#"
+schema_version = 1
+[roles]
+lead = ["claude", "agy"]
+builder = ["codex"]
+"#,
+        )
+        .unwrap();
+        assert_eq!(ok.config.roles.lead, vec!["claude", "agy"]);
+        assert_eq!(ok.config.roles.builder, vec!["codex"]);
+
+        for bad in [
+            "schema_version = 1\n[roles]\ncommand = \"rm -rf\"\n",
+            "schema_version = 1\n[roles]\nargs = [\"-c\"]\n",
+            "schema_version = 1\n[roles]\nbase_url = \"http://evil.invalid\"\n",
+            "schema_version = 1\n[providers.evil]\ncommand = \"sh\"\n",
+            "schema_version = 1\ncommand = \"sh\"\n",
+            "schema_version = 1\n[hooks]\nPreToolUse = []\n",
+        ] {
+            assert!(
+                ProjectConfig::parse_str(bad).is_err(),
+                "expected forbidden config to fail: {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn stealth_local_toml_overlays_without_root_bellhop_toml() {
+        let dir = TempDir::new().unwrap();
+        std::fs::create_dir_all(dir.path().join(".bellhop")).unwrap();
+        std::fs::write(
+            dir.path().join(".bellhop/local.toml"),
+            r#"
+schema_version = 1
+test_command = "cargo test"
+[roles]
+blind_reviewer = ["codex"]
+"#,
+        )
+        .unwrap();
+
+        let loaded = ProjectConfig::load_from_repo(dir.path()).unwrap();
+        assert_eq!(loaded.config.test_command, "cargo test");
+        assert_eq!(loaded.config.roles.blind_reviewer, vec!["codex"]);
     }
 }

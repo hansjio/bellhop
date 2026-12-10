@@ -100,6 +100,17 @@ pub struct ProviderEntry {
     pub enabled: bool,
     #[serde(default)]
     pub extra_args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_repo_selection: Option<bool>,
+}
+
+impl ProviderEntry {
+    /// Whether repository `.bellhop.toml` `[roles]` may select this profile.
+    /// Metered `api` profiles default to `false` unless explicitly opted in.
+    pub fn allows_repo_selection(&self) -> bool {
+        self.allow_repo_selection
+            .unwrap_or(self.auth_route != AuthRoute::Api)
+    }
 }
 
 fn default_scopes() -> Vec<WorkerScope> {
@@ -308,6 +319,58 @@ impl GlobalConfig {
             })
             .collect()
     }
+
+    /// Return a copy of `self` with trust-safe per-project `[roles]` ordering applied.
+    /// Rejects unknown/disabled IDs and metered `AuthRoute::Api` profiles unless
+    /// `allow_repo_selection = true` is set in global `config.toml`.
+    pub fn effective_with_project_roles(
+        &self,
+        overrides: &crate::config::ProjectRoleOverrides,
+    ) -> Result<Self> {
+        if overrides.is_empty() {
+            return Ok(self.clone());
+        }
+        let mut effective = self.clone();
+        let validate_list = |role_name: &str, ids: &[String]| -> Result<Vec<String>> {
+            for id in ids {
+                let entry = self.providers.get(id).ok_or_else(|| {
+                    BellhopError::Trust(format!(
+                        "Project .bellhop.toml [roles.{role_name}] references unknown profile '{id}' (must be defined in user-global config.toml)."
+                    ))
+                })?;
+                if !entry.enabled {
+                    return Err(BellhopError::Trust(format!(
+                        "Project .bellhop.toml [roles.{role_name}] references disabled profile '{id}'."
+                    )));
+                }
+                if !entry.allows_repo_selection() {
+                    return Err(BellhopError::Trust(format!(
+                        "Project .bellhop.toml [roles.{role_name}] cannot select metered API provider '{id}' unless `allow_repo_selection = true` is set in global config.toml."
+                    )));
+                }
+            }
+            Ok(ids.to_vec())
+        };
+
+        if !overrides.lead.is_empty() {
+            effective.roles.lead = validate_list("lead", &overrides.lead)?;
+        }
+        if !overrides.builder.is_empty() {
+            effective.roles.builder = validate_list("builder", &overrides.builder)?;
+        }
+        if !overrides.fast_helper.is_empty() {
+            effective.roles.fast_helper = validate_list("fast_helper", &overrides.fast_helper)?;
+        }
+        if !overrides.blind_reviewer.is_empty() {
+            effective.roles.blind_reviewer =
+                validate_list("blind_reviewer", &overrides.blind_reviewer)?;
+        }
+        if !overrides.rescue.is_empty() {
+            effective.roles.rescue = validate_list("rescue", &overrides.rescue)?;
+        }
+
+        Ok(effective)
+    }
 }
 
 /// Resolve `~/.config/bellhop-ai/config.toml`.
@@ -388,6 +451,7 @@ mod tests {
                     quota_remaining: "unknown".into(),
                     enabled: true,
                     extra_args: Vec::new(),
+                    allow_repo_selection: None,
                 },
             );
         }
@@ -414,5 +478,83 @@ mod tests {
 
         let parsed = GlobalConfig::parse_str("schema_version = 1\nrols = {}\n").unwrap();
         assert!(parsed.warnings.iter().any(|w| w.contains("roles")));
+    }
+
+    #[test]
+    fn effective_with_project_roles_enforces_profile_allowlist_and_metered_api_guard() {
+        let mut cfg = GlobalConfig::default();
+        cfg.providers.insert(
+            "claude".into(),
+            ProviderEntry {
+                kind: ProviderKind::Claude,
+                auth_route: AuthRoute::Subscription,
+                billing_mode: BillingMode::IncludedOnly,
+                overage_policy: OveragePolicy::ForbidOverage,
+                command: "claude".into(),
+                base_url: String::new(),
+                api_key_env: String::new(),
+                model: String::new(),
+                effort: String::new(),
+                scopes: default_scopes(),
+                quota_remaining: "unknown".into(),
+                enabled: true,
+                extra_args: Vec::new(),
+                allow_repo_selection: None,
+            },
+        );
+        cfg.providers.insert(
+            "metered_api".into(),
+            ProviderEntry {
+                kind: ProviderKind::OpenaiCompatible,
+                auth_route: AuthRoute::Api,
+                billing_mode: BillingMode::MeteredApi,
+                overage_policy: OveragePolicy::Capped,
+                command: String::new(),
+                base_url: "https://api.example.invalid/v1".into(),
+                api_key_env: "OPENAI_API_KEY".into(),
+                model: "gpt".into(),
+                effort: String::new(),
+                scopes: default_scopes(),
+                quota_remaining: "unknown".into(),
+                enabled: true,
+                extra_args: Vec::new(),
+                allow_repo_selection: None,
+            },
+        );
+        cfg.roles.lead = vec!["claude".into()];
+
+        let ok = cfg
+            .effective_with_project_roles(&crate::config::ProjectRoleOverrides {
+                builder: vec!["claude".into()],
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(ok.roles.builder, vec!["claude"]);
+        assert_eq!(ok.roles.lead, vec!["claude"]);
+
+        let unknown_err = cfg
+            .effective_with_project_roles(&crate::config::ProjectRoleOverrides {
+                lead: vec!["evil_profile".into()],
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert!(unknown_err.to_string().contains("unknown profile"));
+
+        let api_err = cfg
+            .effective_with_project_roles(&crate::config::ProjectRoleOverrides {
+                builder: vec!["metered_api".into()],
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert!(api_err.to_string().contains("allow_repo_selection = true"));
+
+        cfg.providers.get_mut("metered_api").unwrap().allow_repo_selection = Some(true);
+        let opted_in = cfg
+            .effective_with_project_roles(&crate::config::ProjectRoleOverrides {
+                builder: vec!["metered_api".into()],
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(opted_in.roles.builder, vec!["metered_api"]);
     }
 }

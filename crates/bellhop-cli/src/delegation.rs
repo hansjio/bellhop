@@ -6,6 +6,8 @@ use std::process::ExitCode;
 use clap::{Subcommand, ValueEnum};
 
 use bellhop_core::advise::run_advise;
+use bellhop_core::config::ProjectConfig;
+use bellhop_core::git::GitRunner;
 use bellhop_core::global_config::{GlobalConfig, RoleKind, WorkerScope};
 use bellhop_core::providers::{
     ProviderRequest, canonical_model_family, detect_installed_providers, run_provider,
@@ -145,9 +147,27 @@ pub fn cmd_providers(detect: bool, no_probe: bool, json: bool) -> Result<ExitCod
     Ok(ExitCode::SUCCESS)
 }
 
-pub fn cmd_roles(resolved: bool, json: bool) -> Result<ExitCode> {
+fn effective_config_for_repo(
+    cfg: GlobalConfig,
+    repo: Option<&std::path::Path>,
+) -> Result<GlobalConfig> {
+    let Some(path) = repo else {
+        return Ok(cfg);
+    };
+    if !path.exists() {
+        return Ok(cfg);
+    }
+    let root = GitRunner::discover(path)
+        .ok()
+        .map(|g| g.repo_root().to_path_buf())
+        .unwrap_or_else(|| path.to_path_buf());
+    let proj = ProjectConfig::load_from_repo(&root)?;
+    cfg.effective_with_project_roles(&proj.config.roles)
+}
+
+pub fn cmd_roles(repo: PathBuf, resolved: bool, json: bool) -> Result<ExitCode> {
     let (_, loaded) = GlobalConfig::load_or_default(None)?;
-    let cfg = &loaded.config;
+    let cfg = effective_config_for_repo(loaded.config, Some(&repo))?;
     if !resolved {
         if json {
             println!("{}", serde_json::to_string_pretty(&cfg.roles).unwrap());
@@ -300,7 +320,7 @@ pub fn cmd_delegate(
     json: bool,
 ) -> Result<ExitCode> {
     let (_, loaded) = GlobalConfig::load_or_default(None)?;
-    let cfg = loaded.config;
+    let cfg = effective_config_for_repo(loaded.config, Some(&repo))?;
     let mgr = WorktreeManager::discover(&repo)?;
     let wt = mgr.create(&task_id, from_branch.as_deref())?;
 
@@ -393,7 +413,7 @@ pub fn cmd_review(
     json: bool,
 ) -> Result<ExitCode> {
     let (_, loaded) = GlobalConfig::load_or_default(None)?;
-    let cfg = loaded.config;
+    let cfg = effective_config_for_repo(loaded.config, Some(&repo))?;
     let builder_family = builder_provider
         .as_deref()
         .and_then(|name| cfg.providers.get(name))

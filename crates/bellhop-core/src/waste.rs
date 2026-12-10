@@ -437,6 +437,7 @@ mod tests {
             quota_remaining: "unknown".into(),
             enabled: true,
             extra_args: Vec::new(),
+            allow_repo_selection: None,
         }
     }
 
