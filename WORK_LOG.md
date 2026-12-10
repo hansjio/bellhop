@@ -133,3 +133,13 @@
   - Shell-script hook wrappers
   - Windows symlinks for loadout packages
   - chrono crate dependency (RUSTSEC-2026-0543)
+
+## v0.3.0 Phase 3D: Local Scoreboard, Scrubbed Feedback, 0-Token FPR Engine, Eval Harness, & Beginner UX (`verified_at: 04260a7`)
+- **Summary:** Added local 0600 history.jsonl scoreboard (stats), scrubbed feedback, 0-token Clopper-Pearson fpr-check engine, eval/ paired-ablation harness, #22 no-git beginner UX, and Windows timeout pipe-join fix.
+- **Verification:** Not run in this digest call
+- **Commits:**
+  - `04260a7 feat(v0.3): Phase 3D scoreboard, scrubbed feedback, 0-token FPR engine, eval harness, #22 beginner UX, & Windows timeout fix`
+  - `80a0634 feat(v0.3): Phase 3C trust-safe [roles], managed-copy loadout manager, & dated perks advisor (#24)`
+  - `77be3d8 Merge pull request #23 from hansjio/fix/dogfood-17-19-20-21`
+  - `19e96ad fix(cli): box clap subcommand args and raise MSVC stack size for Windows CI`
+  - `15a78a4 fix: resolve dogfooding bugs (#17, #19-#21) and polish --help (Refs #22)`
