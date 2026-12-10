@@ -1,0 +1,40 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in bellhop-ai
+title: "fix: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting a bug! Please scrub any `.env` values, API keys, or private local paths before submitting.
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected instead.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: bellhop-ai version & OS
+      description: Output of `bellhop-ai --version` and your OS (e.g., Windows 11, macOS 15, Ubuntu 24.04).
+      placeholder: "bellhop-ai 0.2.0 / Windows 11"
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Commands or config needed to reproduce the issue (scrubbed of secrets/private paths).
+      placeholder: |
+        1. Run `bellhop-ai ...`
+        2. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Scrubbed command output
+      description: Relevant terminal output or error messages (optional).
+      render: text

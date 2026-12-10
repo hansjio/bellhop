@@ -1,0 +1,28 @@
+name: Feature Request
+description: Suggest an improvement or new capability for Bellhop
+title: "feat: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please check `docs/DECISIONS.md` and `docs/OPEN_QUESTIONS.md` before proposing new features.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or time-saving goal
+      description: What workflow friction does this solve, or what time does it save?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe the CLI command, flag, or check you have in mind.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives or tradeoffs considered
+      description: Any constraints (pure-Rust / zero-C, 0-token determinism, privacy) to keep in mind?
