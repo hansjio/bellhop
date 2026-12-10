@@ -7,12 +7,14 @@ use tempfile::TempDir;
 
 use crate::config::ProjectConfig;
 use crate::git::GitRunner;
+use crate::global_config::GlobalConfig;
 use crate::handoff::{HANDOFF_MAX_BYTES, check_claims, generate_handoff};
 use crate::init::init_repo;
 use crate::process::run_argv;
 use crate::trust::ApprovalStore;
 use crate::unicode::{UnicodeFinding, scan_repo_rules};
 use crate::verify::{VerifyOptions, VerifyStatus, verify_repo};
+use crate::waste::{WasteWarning, audit_waste_warnings};
 use crate::Result;
 
 const SENSITIVE_ENV_VARS: &[(&str, &str)] = &[
@@ -64,6 +66,7 @@ pub struct DoctorReport {
     pub config_warnings: Vec<String>,
     pub test_command: String,
     pub test_command_trusted: Option<bool>,
+    pub waste_warnings: Vec<WasteWarning>,
     pub selftest: Option<SelftestReport>,
 }
 
@@ -116,6 +119,16 @@ pub fn run_doctor(
         None
     };
 
+    let global_cfg = GlobalConfig::load_or_default(None)
+        .ok()
+        .map(|(_, loaded)| loaded.config);
+    let waste_warnings = audit_waste_warnings(
+        repo_root.as_deref(),
+        global_cfg.as_ref(),
+        &env_leaks,
+        None,
+    );
+
     let has_hard_unicode = unicode_findings.iter().any(|u| u.category.is_hard_block());
     let selftest_ok = selftest.as_ref().is_none_or(|s| s.passed);
     let healthy = git_version.is_some()
@@ -134,6 +147,7 @@ pub fn run_doctor(
         config_warnings,
         test_command,
         test_command_trusted,
+        waste_warnings,
         selftest,
     })
 }

@@ -1,5 +1,6 @@
 //! Core library for `bellhop-ai` (`v0.1` + `v0.2`).
 
+pub mod advise;
 pub mod config;
 pub mod doctor;
 pub mod firewall;
@@ -16,6 +17,7 @@ pub mod test_normalizer;
 pub mod trust;
 pub mod unicode;
 pub mod verify;
+pub mod waste;
 pub mod worktree;
 
 use thiserror::Error;

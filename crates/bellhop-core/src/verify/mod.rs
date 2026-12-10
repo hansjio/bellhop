@@ -56,6 +56,9 @@ pub struct VerifyOptions {
     pub expected_commit: Option<String>,
     pub allow_non_head_commit: bool,
     pub allow_dirty: bool,
+    pub clean_worktree: bool,
+    pub target_ref: Option<String>,
+    pub skip_tests: bool,
     pub ci_mode: bool,
     pub strict_flaky: bool,
     pub task_type: TaskType,
@@ -76,6 +79,9 @@ impl Default for VerifyOptions {
             expected_commit: None,
             allow_non_head_commit: false,
             allow_dirty: false,
+            clean_worktree: false,
+            target_ref: None,
+            skip_tests: false,
             ci_mode: false,
             strict_flaky: false,
             task_type: TaskType::General,
@@ -98,6 +104,7 @@ pub struct VerifyReport {
     pub headline: String,
     pub repo_root: PathBuf,
     pub branch: Option<String>,
+    pub verified_in_clean_worktree: bool,
     pub head_sha: String,
     pub base_sha: Option<String>,
     pub changed_files: Vec<String>,
@@ -123,6 +130,62 @@ impl VerifyReport {
 /// Run the Two-Tier Truth Gate against `repo_path`.
 pub fn verify_repo(repo_path: &Path, opts: &VerifyOptions) -> Result<VerifyReport> {
     validate_options(opts)?;
+
+    if opts.clean_worktree || opts.target_ref.is_some() {
+        return verify_in_clean_worktree(repo_path, opts);
+    }
+    verify_repo_inner(repo_path, opts, false)
+}
+
+fn verify_in_clean_worktree(repo_path: &Path, opts: &VerifyOptions) -> Result<VerifyReport> {
+    let git = GitRunner::discover(repo_path)?;
+    let orig_root = git.repo_root().to_path_buf();
+    let orig_branch = if opts.target_ref.is_none() {
+        git.current_branch()?
+    } else {
+        None
+    };
+    let resolved_base = resolve_base_ref(&git, &orig_root, opts)?;
+    let ref_spec = opts.target_ref.as_deref().unwrap_or("HEAD");
+    let target_sha = git.resolve_ref(ref_spec)?;
+
+    let tmp = tempfile::TempDir::new()?;
+    let wt_dir = tmp.path().join("clean-verify");
+    let wt_str = wt_dir.to_string_lossy().into_owned();
+    git.run_checked(&["worktree", "add", "--detach", &wt_str, &target_sha])?;
+
+    struct CleanWorktreeGuard<'a> {
+        git: &'a GitRunner,
+        wt_str: String,
+    }
+    impl Drop for CleanWorktreeGuard<'_> {
+        fn drop(&mut self) {
+            let _ = self
+                .git
+                .run_raw(&["worktree", "remove", "--force", &self.wt_str]);
+            let _ = self.git.run_raw(&["worktree", "prune"]);
+        }
+    }
+    let _guard = CleanWorktreeGuard { git: &git, wt_str };
+
+    let inner_opts = VerifyOptions {
+        base_ref: resolved_base,
+        clean_worktree: false,
+        target_ref: None,
+        ..opts.clone()
+    };
+    let mut report = verify_repo_inner(&wt_dir, &inner_opts, true)?;
+    report.repo_root = orig_root;
+    report.branch = orig_branch;
+    report.verified_in_clean_worktree = true;
+    Ok(report)
+}
+
+fn verify_repo_inner(
+    repo_path: &Path,
+    opts: &VerifyOptions,
+    verified_in_clean_worktree: bool,
+) -> Result<VerifyReport> {
 
     let git = GitRunner::discover(repo_path)?;
     let repo_root = git.repo_root().to_path_buf();
@@ -256,6 +319,7 @@ pub fn verify_repo(repo_path: &Path, opts: &VerifyOptions) -> Result<VerifyRepor
             headline: format!("UNVERIFIED override recorded (human TTY): {reason}"),
             repo_root: repo_root.clone(),
             branch,
+            verified_in_clean_worktree,
             head_sha,
             base_sha,
             changed_files,
@@ -277,16 +341,20 @@ pub fn verify_repo(repo_path: &Path, opts: &VerifyOptions) -> Result<VerifyRepor
         return Ok(report);
     }
 
-    let test_receipt = execute_trusted_tests(
-        &git,
-        &repo_root,
-        &cfg,
-        base_sha.as_deref(),
-        &changed_files,
-        opts,
-        &mut hard_blocks,
-        &mut advisories,
-    )?;
+    let test_receipt = if opts.skip_tests {
+        None
+    } else {
+        execute_trusted_tests(
+            &git,
+            &repo_root,
+            &cfg,
+            base_sha.as_deref(),
+            &changed_files,
+            opts,
+            &mut hard_blocks,
+            &mut advisories,
+        )?
+    };
 
     let status = if hard_blocks.is_empty() {
         VerifyStatus::Passed
@@ -306,17 +374,25 @@ pub fn verify_repo(repo_path: &Path, opts: &VerifyOptions) -> Result<VerifyRepor
     };
 
     let human_review_focus = output::build_human_review_focus(&changed_files, &advisories);
-    let not_checked = vec![
+    let mut not_checked = vec![
         "Business logic correctness against your product intent".to_string(),
         "Authorization, privacy, and security design".to_string(),
         "Edge cases outside executed tests".to_string(),
     ];
+    if opts.skip_tests {
+        not_checked.insert(
+            0,
+            "Test suite execution (skipped in fast Stop hook mode — run `bellhop-ai verify` before landing)"
+                .to_string(),
+        );
+    }
 
     let report = VerifyReport {
         status,
         headline,
         repo_root,
         branch,
+        verified_in_clean_worktree,
         head_sha,
         base_sha,
         changed_files,
@@ -358,6 +434,12 @@ fn validate_options(opts: &VerifyOptions) -> Result<()> {
     if opts.ci_mode && opts.allow_dirty {
         return Err(BellhopError::Config(
             "`--allow-dirty` is disabled in `--ci` mode.".into(),
+        ));
+    }
+
+    if (opts.clean_worktree || opts.target_ref.is_some()) && opts.allow_dirty {
+        return Err(BellhopError::Config(
+            "`--allow-dirty` cannot be combined with `--clean` or `--ref`.".into(),
         ));
     }
 

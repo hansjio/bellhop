@@ -44,7 +44,20 @@ const KNOWN_PROJECT_KEYS: &[&str] = &[
     "git_attribution",
     "protected_paths",
     "muted_advisories",
+    "stop_hook_mode",
 ];
+
+/// Controls whether `Stop` hooks run fast deterministic checks (`fast`, `<1s`)
+/// or also execute `test_command` (`full`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum StopHookMode {
+    /// `<1s` deterministic security, protected-path, Unicode, and tamper checks (default).
+    #[default]
+    Fast,
+    /// Also run `test_command` on `Stop` (capped at 60s).
+    Full,
+}
 
 /// Configurable Git attribution policy (Decision D5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -84,6 +97,8 @@ pub struct ProjectConfig {
     pub protected_paths: Vec<String>,
     #[serde(default)]
     pub muted_advisories: Vec<String>,
+    #[serde(default)]
+    pub stop_hook_mode: StopHookMode,
 }
 
 /// Result of parsing `.bellhop.toml`, including non-fatal typo/unknown-key hints.
@@ -116,6 +131,7 @@ impl Default for ProjectConfig {
             git_attribution: GitAttribution::Off,
             protected_paths: default_protected_paths(),
             muted_advisories: Vec::new(),
+            stop_hook_mode: StopHookMode::Fast,
         }
     }
 }

@@ -524,3 +524,111 @@ fn linked_worktree_inherits_main_repo_trust_and_resolves_relative_tool() {
         .git
         .run_raw(&["worktree", "remove", "--force", &wt_str]);
 }
+
+#[test]
+fn clean_worktree_verify_and_ref_ignore_untracked_local_files() {
+    #[cfg(windows)]
+    let check_cmd = "python check_env.py";
+    #[cfg(not(windows))]
+    let check_cmd = "python3 check_env.py";
+
+    let repo = TestRepo::new(check_cmd);
+    std::fs::write(
+        repo.root().join("check_env.py"),
+        "import os\nimport sys\nsys.exit(1 if os.path.exists('.env') else 0)\n",
+    )
+    .unwrap();
+    let clean_sha = repo.commit_all("add env check script");
+
+    // Plant an untracked local .env that causes the test command to fail in the main checkout,
+    // plus a dirty source file.
+    std::fs::write(repo.root().join(".env"), "LOCAL_BROKEN=1\n").unwrap();
+    std::fs::write(repo.root().join("src/app.py"), "def add(a, b):\n    return a - b\n").unwrap();
+
+    // Normal dirty verify fails; clean worktree verify passes because .env & dirty edits are excluded.
+    let dirty_opts = VerifyOptions {
+        allow_dirty: true,
+        ..repo.default_opts()
+    };
+    let dirty_rep = verify_repo(repo.root(), &dirty_opts).unwrap();
+    assert_eq!(dirty_rep.status, VerifyStatus::Blocked);
+
+    let clean_opts = VerifyOptions {
+        clean_worktree: true,
+        ..repo.default_opts()
+    };
+    let clean_rep = verify_repo(repo.root(), &clean_opts).unwrap();
+    assert_eq!(
+        clean_rep.status,
+        VerifyStatus::Passed,
+        "clean worktree verify failed: {:?}",
+        clean_rep.hard_blocks
+    );
+    assert!(clean_rep.verified_in_clean_worktree);
+
+    let ref_opts = VerifyOptions {
+        target_ref: Some(clean_sha.clone()),
+        ..repo.default_opts()
+    };
+    let ref_rep = verify_repo(repo.root(), &ref_opts).unwrap();
+    assert_eq!(ref_rep.status, VerifyStatus::Passed);
+    assert_eq!(ref_rep.head_sha, clean_sha);
+    assert!(ref_rep.verified_in_clean_worktree);
+}
+
+#[test]
+fn pytest_timeout_captures_partial_counts_instead_of_zeros() {
+    if !pytest_available() {
+        return;
+    }
+    let repo = TestRepo::new("python -m pytest");
+    std::fs::write(
+        repo.root().join("tests/test_app.py"),
+        r#"import time
+
+def test_fast_1():
+    assert 1 + 1 == 2
+
+def test_fast_2():
+    assert 2 + 2 == 4
+
+def test_fast_3():
+    assert 3 + 3 == 6
+
+def test_fast_4():
+    assert 4 + 4 == 8
+
+def test_fast_5():
+    assert 5 + 5 == 10
+
+def test_slow():
+    time.sleep(10)
+    assert True
+"#,
+    )
+    .unwrap();
+    repo.commit_all("add slow test after fast tests");
+
+    let mut opts = repo.default_opts();
+    opts.timeout_secs = 2;
+    let rep = verify_repo(repo.root(), &opts).unwrap();
+    assert_eq!(rep.status, VerifyStatus::Blocked);
+    let rec = rep.test_receipt.as_ref().expect("receipt expected");
+    assert!(rec.timed_out);
+    assert!(rec.partial);
+    assert!(!rec.is_valid_pass());
+    assert!(
+        rec.passed >= 5,
+        "expected >= 5 passed in partial receipt, got {rec:?}"
+    );
+    let timeout_block = rep
+        .hard_blocks
+        .iter()
+        .find(|b| b.rule_id == "test_timeout")
+        .expect("test_timeout block");
+    assert!(
+        timeout_block.message.contains("partial: 5 passed"),
+        "msg={}",
+        timeout_block.message
+    );
+}

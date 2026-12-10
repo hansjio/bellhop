@@ -5,11 +5,15 @@ use std::process::ExitCode;
 
 use clap::{Subcommand, ValueEnum};
 
+use bellhop_core::advise::run_advise;
 use bellhop_core::global_config::{GlobalConfig, RoleKind, WorkerScope};
 use bellhop_core::providers::{
-    ProviderRequest, detect_installed_providers, run_provider, setup_global_config,
+    ProviderRequest, canonical_model_family, detect_installed_providers, run_provider,
+    setup_global_config,
 };
-use bellhop_core::review::{BlindVerdict, build_blind_review_bundle, run_blind_review};
+use bellhop_core::review::{
+    BlindVerdict, build_blind_review_bundle, run_blind_review_for_family,
+};
 use bellhop_core::verify::VerifyOptions;
 use bellhop_core::worktree::WorktreeManager;
 use bellhop_core::{BellhopError, Result};
@@ -275,6 +279,7 @@ pub fn cmd_delegate(
     provider_override: Option<String>,
     scope: CliScope,
     model: Option<String>,
+    effort: Option<String>,
     from_branch: Option<String>,
     timeout: u64,
     repo: PathBuf,
@@ -316,6 +321,7 @@ pub fn cmd_delegate(
         prompt,
         scope: worker_scope,
         model_override: model,
+        effort_override: effort,
         timeout_secs: timeout,
     };
     let res = run_provider(prov_name, entry, &req, &wt.path)?;
@@ -374,10 +380,10 @@ pub fn cmd_review(
 ) -> Result<ExitCode> {
     let (_, loaded) = GlobalConfig::load_or_default(None)?;
     let cfg = loaded.config;
-    let builder_kind = builder_provider
+    let builder_family = builder_provider
         .as_deref()
         .and_then(|name| cfg.providers.get(name))
-        .map(|p| p.kind);
+        .map(|p| canonical_model_family(p.kind, &p.model));
 
     if dry_run {
         let bundle = build_blind_review_bundle(&repo, &base, spec.as_deref(), &VerifyOptions::default())?;
@@ -396,11 +402,11 @@ pub fn cmd_review(
         return Ok(ExitCode::SUCCESS);
     }
 
-    let res = run_blind_review(
+    let res = run_blind_review_for_family(
         &repo,
         &cfg,
         &base,
-        builder_kind,
+        builder_family,
         spec.as_deref(),
         &VerifyOptions::default(),
         timeout,
@@ -464,5 +470,40 @@ pub fn cmd_land(
         anstream::println!("  post-rebase verify: {}", vrep.headline);
     }
 
+    Ok(ExitCode::SUCCESS)
+}
+
+pub fn cmd_advise(
+    repo: PathBuf,
+    question: String,
+    provider: Option<String>,
+    dry_run: bool,
+    timeout: u64,
+    json: bool,
+) -> Result<ExitCode> {
+    let rep = run_advise(
+        &repo,
+        &question,
+        provider.as_deref(),
+        None,
+        dry_run,
+        timeout,
+    )?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&rep).unwrap());
+    } else {
+        anstream::println!(
+            "bellhop-ai advise{} -> {} (packet: {} / {} bytes)",
+            if rep.dry_run { " (dry-run)" } else { "" },
+            rep.provider,
+            rep.packet_bytes,
+            bellhop_core::advise::ADVISE_MAX_BYTES
+        );
+        if rep.dry_run {
+            anstream::println!("{}", rep.packet_json);
+        } else if let Some(resp) = &rep.response {
+            anstream::println!("\n{resp}");
+        }
+    }
     Ok(ExitCode::SUCCESS)
 }
