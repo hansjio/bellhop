@@ -1,7 +1,7 @@
 # Bellhop Architecture Decisions & Living Log
 
 > **Purpose:** Single human-readable source of truth capturing all locked decisions, rejected alternatives, explicit non-goals, and open questions—cross-referenced to [RESEARCH_SYNTHESIS.md](RESEARCH_SYNTHESIS.md) and [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md) so decisions never remain trapped in chat history.
-> **Last updated:** 2026-12-08
+> **Last updated:** 2026-12-10
 
 ---
 
@@ -66,6 +66,12 @@
 - **Anti-Scope-Creep & Stopping-Point Gate:**
   1. New feature ideas go into [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md) under *"Parking Lot"*—never implemented mid-milestone unless fixing a blocking defect or tiny (`<= 25` LOC) deterministic safeguard.
   2. Never bump a SemVer milestone (`v0.2.0`, `v0.3.0`, etc.) or start the next milestone until: (a) 3-OS CI (`windows`, `ubuntu`, `macos`) passes, (b) real external tools (not only mocks) pass end-to-end, and (c) human dogfooding validates an external repository.
+
+### D8. Evidence Half-Life & Anti-Staleness Principle
+- **Separate timeless invariants from fast-decaying model heuristics:**
+  - *Timeless / slow-changing:* Deterministic safety & workflow primitives (isolated worktrees, SHA-256 Workspace Trust, host-run tests, `<2 KB` deterministic handoffs, cross-family structural separation).
+  - *Time-sensitive / fast-decaying:* Prompt-sensitivity findings (e.g., older-generation framing/proficiency degradation), context-file bloat thresholds, per-role `(model, effort)` recommendations, CLI hook schemas, and subscription perk tables (`perks.toml`).
+- **Anti-staleness rule:** Stamp every time-sensitive assumption with `verified_date`, keep opinionated heuristics toggleable/overridable in config rather than hardcoded forever, and continuously re-validate assumptions against live empirical runs (`v0.3` local `history.jsonl` and `Harbor` ablations) instead of treating past studies or user reports as permanent truth.
 
 ---
 

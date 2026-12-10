@@ -1,7 +1,7 @@
 # Bellhop Evidence, Research Papers, & Reference Registry
 
 > **Purpose:** Single clean citation registry of papers, CVEs, benchmarks, and ecosystem references backing Bellhop's design decisions—ready for public README citations, talks, or videos.
-> **Last updated:** 2026-12-08
+> **Last updated:** 2026-12-10
 
 ---
 
@@ -15,6 +15,7 @@
 | **Situation-aware intervention & alert calibration** | `arXiv:2605.06717` (Google) + `honest-ci` false-positive base-rate math (`p = 0.003`) | Separates **Tier-1 Hard Blocks** (`<= 0.1%` FPR target) from **Tier-2 Advisory Warnings** and keeps clean mechanical turns silent. | Consolidated in [RESEARCH_SYNTHESIS.md](RESEARCH_SYNTHESIS.md). |
 | **Reward hacking, test forgery, & explicit abstention exits** | Berkeley RDI / `ImpossibleBench` / METR / Skylos (`blocked_needs_human` study) | Drives `verify` Tier-1 checks (`conftest.py`, `sitecustomize.py`, `sys.exit(0)`, `__eq__`, `PYTEST_ADDOPTS`, `--passWithNoTests`) and explicit `--unverified` / blocked exits. | Consolidated in [RESEARCH_SYNTHESIS.md](RESEARCH_SYNTHESIS.md). |
 | **Multi-agent sycophancy & blind review (`MARCH`)** | `MARCH` (NeurIPS / DCA information-asymmetry findings) | Strips worker narratives, added comments, `SUMMARY.md`, and provider identity before cross-family `bellhop-ai review`. | Consolidated in [RESEARCH_SYNTHESIS.md](RESEARCH_SYNTHESIS.md). |
+| **Prompt framing / user-trait sensitivity (`arXiv:2406.17737`)** | [arXiv:2406.17737](https://arxiv.org/abs/2406.17737) — *"LLM Targeted Underperformance Disproportionately Impacts Vulnerable Users"* (Poole-Dayan, Roy, & Kabbara, AAAI) | Motivates clean, structured, repo-grounded starter prompts (`preflight --suggest`) instead of leaving beginners with underspecified prompts. | **Time-sensitive 2024 baseline** (tested on GPT-4, Claude 3 Opus, Llama 3); degradation severity likely reduced on newer frontier models—re-verify empirically per D8. |
 
 ---
 
@@ -41,6 +42,7 @@
 
 ---
 
-## 4. Note for Future Public Claims
+## 4. Note for Future Public Claims & Evidence Half-Life
 
-Before quoting any external statistic in a video, blog post, or `README.md`, re-verify the primary PDF/URL directly (especially social-media threads such as `@rohanpaul_ai` on `arXiv:2612.03914` and secondary benchmark counts) and cite our own live `Harbor` runs once `eval/` is implemented in `v0.3`.
+- **Re-verify before public citation:** Before quoting any external statistic in a video, blog post, or `README.md`, re-verify the primary PDF/URL directly (especially social-media threads such as `@rohanpaul_ai` on `arXiv:2612.03914` and secondary benchmark counts) and cite our own live `Harbor` runs once `eval/` is implemented in `v0.3`.
+- **Evidence half-life (Decision D8):** Model capabilities, prompt-sensitivity behaviors, context-bloat economics, CLI flags, and subscription perks evolve rapidly. Distinguish timeless deterministic invariants (worktree isolation, SHA-256 trust, host test execution) from dated empirical claims (`last_verified`), and treat older papers or community drift reports as revisable baselines rather than permanent laws.
