@@ -456,6 +456,18 @@ pub(super) fn validate_test_receipt(receipt: &TestReceipt, hard_blocks: &mut Vec
     }
 
     if receipt.exit_code != 0 {
+        if receipt.errors > 0 && receipt.passed == 0 && receipt.failed == 0 {
+            hard_blocks.push(GateFinding {
+                rule_id: "test_setup_failed".into(),
+                message: format!(
+                    "Test environment/setup failed (0 passed, {} errors, {} skipped; exit {}): {}",
+                    receipt.errors, receipt.skipped, receipt.exit_code, receipt.raw_excerpt
+                ),
+                file: None,
+                line: None,
+            });
+            return;
+        }
         let partial_note = if receipt.partial {
             format!("incomplete: {}; ", format_partial_counts_note(receipt))
         } else {
@@ -609,5 +621,32 @@ mod tests {
         assert!(blocks[1].message.contains(".agents/skills/**"));
         assert!(blocks[1].message.contains("(10 files)"));
         assert!(blocks[1].message.contains("(+7 more)"));
+    }
+
+    #[test]
+    fn setup_failure_receipt_emits_test_setup_failed_with_root_cause() {
+        let receipt = TestReceipt {
+            runner: TestRunnerKind::Pytest,
+            command: "pytest".into(),
+            exit_code: 1,
+            timed_out: false,
+            partial: false,
+            duration_ms: 50,
+            structured_proof: true,
+            total: 20,
+            passed: 0,
+            failed: 0,
+            errors: 20,
+            skipped: 0,
+            probe_verified: true,
+            banned_flags: Vec::new(),
+            raw_excerpt: "E   FileNotFoundError: missing .tmp".into(),
+        };
+        let mut blocks = Vec::new();
+        validate_test_receipt(&receipt, &mut blocks);
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].rule_id, "test_setup_failed");
+        assert!(blocks[0].message.contains("0 passed, 20 errors"));
+        assert!(blocks[0].message.contains("FileNotFoundError"));
     }
 }

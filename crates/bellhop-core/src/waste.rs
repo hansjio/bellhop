@@ -155,13 +155,15 @@ fn check_w03_instruction_bloat(repo_root: &Path, out: &mut Vec<WasteWarning>) {
         let lines = text.lines().count();
         let bytes = text.len();
         if lines > 200 || bytes > 8_000 {
+            let est_tokens = bytes.div_ceil(4);
+            let pct_200k = (est_tokens as f64 / 200_000.0) * 100.0;
             out.push(WasteWarning {
                 id: "W03_INSTRUCTION_BLOAT".into(),
                 severity: "advisory".into(),
                 message: format!(
-                    "Rule/skill file '{rel}' is bloated ({lines} lines, {bytes} bytes; threshold >200 lines or >8000 bytes)."
+                    "Rule/skill file '{rel}' is large ({lines} lines, {bytes} bytes, ~{est_tokens} tokens, ~{pct_200k:.1}% of a 200k context window; threshold >200 lines or >8000 bytes)."
                 ),
-                hint: "Trim verbose instructions into lean pointers to avoid >20% prompt bloat.".into(),
+                hint: "Root rule files are loaded on every turn; move deep reference docs into linked files, or snooze with `bellhop-ai doctor --snooze W03_INSTRUCTION_BLOAT`.".into(),
                 snoozed: false,
             });
         }
@@ -267,6 +269,14 @@ fn check_w05_billing_leak(
 }
 
 fn check_w06_sticky_env_override(out: &mut Vec<WasteWarning>) {
+    check_w06_with_lookup(
+        |k| std::env::var_os(k).is_some_and(|v| !v.is_empty()),
+        out,
+    );
+}
+
+fn check_w06_with_lookup<F: Fn(&str) -> bool>(has_var: F, out: &mut Vec<WasteWarning>) {
+    let in_claude_host = has_var("CLAUDECODE") || has_var("CLAUDE_CODE_ENTRYPOINT");
     let found: Vec<&str> = [
         "CLAUDE_CODE_EFFORT_LEVEL",
         "CLAUDE_EFFORT",
@@ -274,7 +284,12 @@ fn check_w06_sticky_env_override(out: &mut Vec<WasteWarning>) {
         "CODEX_MODEL",
     ]
     .into_iter()
-    .filter(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()))
+    .filter(|k| {
+        if in_claude_host && matches!(*k, "CLAUDE_EFFORT" | "CLAUDE_CODE_EFFORT_LEVEL") {
+            return false;
+        }
+        has_var(k)
+    })
     .collect();
     if !found.is_empty() {
         out.push(WasteWarning {
@@ -477,5 +492,21 @@ mod tests {
                 .find(|w| w.id == "W01_FLAGSHIP_FAST_HELPER")
                 .is_some_and(|w| w.snoozed)
         );
+    }
+
+    #[test]
+    fn w06_skips_claude_effort_inside_claude_code_host_and_warns_outside() {
+        let mut inside = Vec::new();
+        check_w06_with_lookup(
+            |k| matches!(k, "CLAUDECODE" | "CLAUDE_EFFORT"),
+            &mut inside,
+        );
+        assert!(inside.is_empty(), "unexpected W06 inside Claude host: {inside:?}");
+
+        let mut outside = Vec::new();
+        check_w06_with_lookup(|k| k == "CLAUDE_EFFORT", &mut outside);
+        assert_eq!(outside.len(), 1);
+        assert_eq!(outside[0].id, "W06_STICKY_ENV_OVERRIDE");
+        assert!(outside[0].message.contains("CLAUDE_EFFORT"));
     }
 }

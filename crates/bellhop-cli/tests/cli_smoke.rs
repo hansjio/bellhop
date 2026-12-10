@@ -485,3 +485,17 @@ fn cli_verify_blocked_exits_2_and_trust_from_config_works() {
         String::from_utf8_lossy(&verify_ok.stderr)
     );
 }
+
+#[test]
+fn cli_version_includes_package_version_and_build_info() {
+    let out = Command::new(bellhop_bin())
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "--version failed: {:?}", out);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains(env!("CARGO_PKG_VERSION")),
+        "expected package version in --version output, got: {stdout}"
+    );
+}

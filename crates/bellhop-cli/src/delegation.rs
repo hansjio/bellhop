@@ -37,38 +37,52 @@ pub enum CliScope {
 pub enum WorktreeAction {
     /// Create or open an isolated short-path worktree for a task.
     Create {
+        /// Short task identifier used to name the worktree and branch.
         task_id: String,
+        /// Base branch or commit SHA to branch from (defaults to HEAD).
         #[arg(long)]
         base: Option<String>,
+        /// Path to the Git repository (defaults to the current directory).
         #[arg(long, default_value = ".")]
         repo: PathBuf,
+        /// Print machine-readable JSON instead of plain text.
         #[arg(long)]
         json: bool,
     },
     /// List Git worktrees for the repository.
     List {
+        /// Path to the Git repository (defaults to the current directory).
         #[arg(long, default_value = ".")]
         repo: PathBuf,
+        /// Print machine-readable JSON instead of plain text.
         #[arg(long)]
         json: bool,
     },
     /// Save non-secret uncommitted edits as a cooldown WIP checkpoint commit.
     Wip {
+        /// Task identifier whose worktree changes should be checkpointed.
         task_id: String,
+        /// Plain-English note recorded in the WIP commit message.
         #[arg(long, default_value = "quota cooldown")]
         reason: String,
+        /// Path to the Git repository (defaults to the current directory).
         #[arg(long, default_value = ".")]
         repo: PathBuf,
+        /// Print machine-readable JSON instead of plain text.
         #[arg(long)]
         json: bool,
     },
     /// Remove a task worktree (and optionally delete its task branch).
     Remove {
+        /// Task identifier whose worktree should be removed.
         task_id: String,
+        /// Force removal even if the worktree has uncommitted changes.
         #[arg(long)]
         force: bool,
+        /// Also delete the associated task branch after removing the worktree.
         #[arg(long)]
         delete_branch: bool,
+        /// Path to the Git repository (defaults to the current directory).
         #[arg(long, default_value = ".")]
         repo: PathBuf,
     },
@@ -499,6 +513,9 @@ pub fn cmd_advise(
             rep.packet_bytes,
             bellhop_core::advise::ADVISE_MAX_BYTES
         );
+        if let Some(warn) = &rep.warning {
+            anstream::println!("  warning: {warn}");
+        }
         if rep.dry_run {
             anstream::println!("{}", rep.packet_json);
         } else if let Some(resp) = &rep.response {

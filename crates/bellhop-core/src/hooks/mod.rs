@@ -181,7 +181,7 @@ fn dispatch_inner(
             let _ = generate_handoff(&repo_root, None, None);
             Ok(HookOutcome::allow_noop(Some("pre_compact_handoff")))
         }
-        HookEvent::SessionStart => handle_session_start(harness, &repo_root),
+        HookEvent::SessionStart => handle_session_start(harness, &git, &repo_root),
         HookEvent::PostInvocation => handle_post_invocation(&git, &repo_root),
         HookEvent::Stop => handle_stop(&git, &repo_root, &payload, stop_mode_override),
     }
@@ -203,6 +203,18 @@ fn handle_pre_tool_use(
         let reason = format!(
             "Bellhop blocked access to secret file(s): {}",
             secret_hits.join(", ")
+        );
+        return Ok(block_pre_tool_outcome(harness, event, reason));
+    }
+
+    let secret_globs: Vec<String> = extract_search_globs(payload)
+        .into_iter()
+        .filter(|g| policy::is_secret_glob(g))
+        .collect();
+    if !secret_globs.is_empty() {
+        let reason = format!(
+            "Bellhop blocked search glob targeting secret file(s): {}",
+            secret_globs.join(", ")
         );
         return Ok(block_pre_tool_outcome(harness, event, reason));
     }
@@ -291,16 +303,28 @@ fn block_pre_tool_outcome(harness: HookHarness, event: HookEvent, reason: String
     }
 }
 
-fn handle_session_start(harness: HookHarness, repo_root: &Path) -> Result<HookOutcome> {
-    let handoff = repo_root.join(".bellhop").join("HANDOFF.md");
-    if !handoff.is_file() {
-        return Ok(HookOutcome::allow_noop(Some("no_handoff")));
+fn handle_session_start(
+    harness: HookHarness,
+    git: &GitRunner,
+    repo_root: &Path,
+) -> Result<HookOutcome> {
+    let head_sha = git.head_sha()?;
+    let Some(saved) = crate::handoff::read_saved_handoff_next(repo_root, &head_sha) else {
+        return Ok(HookOutcome::allow_noop(Some("no_explicit_next_step")));
+    };
+    if saved.is_stale {
+        return Ok(HookOutcome::allow_noop(Some("handoff_next_stale")));
     }
     if harness == HookHarness::Claude {
+        let short_sha = &saved.written_sha[..saved.written_sha.len().min(7)];
+        let context = format!(
+            "Bellhop saved next step (at {short_sha}): {}",
+            saved.next_step
+        );
         let stdout = serde_json::to_string(&json!({
             "hookSpecificOutput": {
                 "hookEventName": "SessionStart",
-                "additionalContext": "Bellhop handoff available at .bellhop/HANDOFF.md — read before continuing.",
+                "additionalContext": context,
             }
         }))
         .unwrap();
@@ -506,6 +530,25 @@ fn extract_target_paths(payload: &Value) -> Vec<String> {
     out
 }
 
+fn extract_search_globs(payload: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut collect_from = |obj: &Value| {
+        for key in ["glob", "file_pattern", "include", "pattern_glob"] {
+            if let Some(s) = obj.get(key).and_then(Value::as_str) {
+                let trimmed = s.trim();
+                if !trimmed.is_empty() && !out.contains(&trimmed.to_string()) {
+                    out.push(trimmed.to_string());
+                }
+            }
+        }
+    };
+    if let Some(ti) = payload.get("tool_input") {
+        collect_from(ti);
+    }
+    collect_from(payload);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -585,24 +628,80 @@ mod tests {
 
         let bash_write = r#"{"tool_name":"Bash","tool_input":{"command":"echo X=1 >> .env"}}"#;
         assert!(dispatch_hook(HookHarness::Claude, HookEvent::PreToolUse, bash_write, Some(repo.path())).blocked);
+
+        let grep_glob_env = r#"{"tool_name":"Grep","tool_input":{"pattern":"TOKEN","path":".","glob":".env*"}}"#;
+        assert!(dispatch_hook(HookHarness::Claude, HookEvent::PreToolUse, grep_glob_env, Some(repo.path())).blocked);
+
+        let grep_glob_rs = r#"{"tool_name":"Grep","tool_input":{"pattern":"fn","path":".","glob":"*.rs"}}"#;
+        assert!(!dispatch_hook(HookHarness::Claude, HookEvent::PreToolUse, grep_glob_rs, Some(repo.path())).blocked);
+
+        let git_show_env = r#"{"tool_name":"Bash","tool_input":{"command":"git show HEAD:.env"}}"#;
+        assert!(dispatch_hook(HookHarness::Claude, HookEvent::PreToolUse, git_show_env, Some(repo.path())).blocked);
     }
 
     #[test]
-    fn pre_compact_and_session_start_emit_handoff_pointer() {
+    fn pre_compact_preserves_next_and_session_start_surfaces_inline_only_when_fresh() {
         let repo = init_repo();
-        let compact = dispatch_hook(HookHarness::Claude, HookEvent::PreCompact, "{}", Some(repo.path()));
+
+        // 1. Generic PreCompact without explicit --next -> SessionStart stays quiet.
+        let compact =
+            dispatch_hook(HookHarness::Claude, HookEvent::PreCompact, "{}", Some(repo.path()));
         assert_eq!(compact.exit_code, 0);
         assert!(repo.path().join(".bellhop/HANDOFF.md").is_file());
+        let quiet = dispatch_hook(
+            HookHarness::Claude,
+            HookEvent::SessionStart,
+            "{}",
+            Some(repo.path()),
+        );
+        assert_eq!(quiet.exit_code, 0);
+        assert!(quiet.stdout.is_none());
+        assert_eq!(quiet.skipped_reason.as_deref(), Some("no_explicit_next_step"));
 
-        let start = dispatch_hook(HookHarness::Claude, HookEvent::SessionStart, "{}", Some(repo.path()));
+        // 2. Explicit --next survives PreCompact and surfaces inline on SessionStart.
+        generate_handoff(repo.path(), Some("SENTINEL step"), None).unwrap();
+        let compact_again =
+            dispatch_hook(HookHarness::Claude, HookEvent::PreCompact, "{}", Some(repo.path()));
+        assert_eq!(compact_again.exit_code, 0);
+        let handoff_text = std::fs::read_to_string(repo.path().join(".bellhop/HANDOFF.md")).unwrap();
+        assert!(handoff_text.contains("SENTINEL step"));
+
+        let start = dispatch_hook(
+            HookHarness::Claude,
+            HookEvent::SessionStart,
+            "{}",
+            Some(repo.path()),
+        );
         assert_eq!(start.exit_code, 0);
         let parsed: Value = serde_json::from_str(start.stdout.as_deref().unwrap()).unwrap();
-        assert!(
-            parsed["hookSpecificOutput"]["additionalContext"]
-                .as_str()
-                .unwrap()
-                .contains(".bellhop/HANDOFF.md")
+        let ctx = parsed["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap();
+        assert!(ctx.contains("SENTINEL step"), "ctx={ctx}");
+
+        // 3. After HEAD moves, PreCompact still preserves SENTINEL with stale note,
+        // and SessionStart stays quiet so it doesn't compete with stale advice.
+        std::fs::write(repo.path().join("lib.rs"), "pub fn v() -> i32 { 2 }\n").unwrap();
+        let git = GitRunner::new(repo.path()).unwrap();
+        git.run_checked(&["add", "lib.rs"]).unwrap();
+        git.run_checked(&["commit", "-m", "advance head"]).unwrap();
+
+        let compact_moved =
+            dispatch_hook(HookHarness::Claude, HookEvent::PreCompact, "{}", Some(repo.path()));
+        assert_eq!(compact_moved.exit_code, 0);
+        let moved_text = std::fs::read_to_string(repo.path().join(".bellhop/HANDOFF.md")).unwrap();
+        assert!(moved_text.contains("SENTINEL step"));
+        assert!(moved_text.contains("HEAD moved"));
+
+        let start_stale = dispatch_hook(
+            HookHarness::Claude,
+            HookEvent::SessionStart,
+            "{}",
+            Some(repo.path()),
         );
+        assert_eq!(start_stale.exit_code, 0);
+        assert!(start_stale.stdout.is_none());
+        assert_eq!(start_stale.skipped_reason.as_deref(), Some("handoff_next_stale"));
     }
 
     #[test]

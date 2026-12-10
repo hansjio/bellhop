@@ -4,13 +4,14 @@
 //! Optional `advise` sends a strictly capped `<= 2048`-byte structured JSON packet
 //! to the user's designated flagship advisor (`lead` or `rescue` role).
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use serde::Serialize;
 
 use crate::git::GitRunner;
-use crate::global_config::{GlobalConfig, RoleKind, WorkerScope};
-use crate::providers::{ProviderRequest, ProviderResult, run_provider};
+use crate::global_config::{GlobalConfig, ProviderEntry, RoleKind, WorkerScope};
+use crate::providers::{ProviderRequest, ProviderResult, canonical_model_family, run_provider};
 use crate::verify::VerifyReport;
 use crate::{BellhopError, Result};
 
@@ -22,8 +23,11 @@ pub const ADVISE_MAX_BYTES: usize = 2048;
 pub struct AdvisePacket {
     pub branch: String,
     pub head_sha: String,
+    pub base_ref: Option<String>,
+    pub ahead_behind: Option<String>,
     pub dirty_count: usize,
     pub changed_files: Vec<String>,
+    pub diff_stat: String,
     pub roles_summary: String,
     pub verify_blocks: Vec<String>,
     pub question: String,
@@ -34,6 +38,7 @@ pub struct AdvisePacket {
 pub struct AdviseReport {
     pub dry_run: bool,
     pub provider: String,
+    pub warning: Option<String>,
     pub packet_bytes: usize,
     pub packet_json: String,
     pub response: Option<String>,
@@ -54,12 +59,62 @@ pub fn build_advise_packet(
     let full_sha = git.head_sha()?;
     let head_sha = full_sha[..full_sha.len().min(7)].to_string();
 
-    let dirty_entries = git.status_porcelain_v2_z()?;
-    let dirty_count = dirty_entries.len();
-    let mut changed_files: Vec<String> = dirty_entries
+    let base_ref = git.infer_default_base_ref();
+    let mut ahead_behind = None;
+    let mut changed_set = BTreeSet::new();
+    let mut diff_stat = String::new();
+
+    if let Some(ref base) = base_ref
+        && let Ok(base_sha) = git.resolve_ref(base)
+    {
+        let merge_base = git
+            .run_checked(&["merge-base", &base_sha, &full_sha])
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| base_sha.clone());
+
+        if let Ok(counts) = git.run_checked(&[
+            "rev-list",
+            "--left-right",
+            "--count",
+            &format!("{base_sha}...{full_sha}"),
+        ]) {
+            let parts: Vec<&str> = counts.split_whitespace().collect();
+            if parts.len() == 2 {
+                ahead_behind = Some(format!("+{}/-{}", parts[1], parts[0]));
+            }
+        }
+
+        if let Ok(branch_files) = git.diff_names_z(&merge_base, &full_sha) {
+            for f in branch_files {
+                if !is_scratch_file(&f) {
+                    changed_set.insert(f);
+                }
+            }
+        }
+
+        if merge_base != full_sha
+            && let Ok(stat) = git.diff_stat(&merge_base, &full_sha)
+        {
+            diff_stat = truncate_utf8(stat.trim(), 400);
+        }
+    }
+
+    let dirty_entries: Vec<_> = git
+        .status_porcelain_v2_z()?
         .into_iter()
-        .map(|e| truncate_utf8(&e.path, 64))
+        .filter(|e| !is_scratch_file(&e.path))
+        .collect();
+    let dirty_count = dirty_entries.len();
+    for e in dirty_entries {
+        changed_set.insert(e.path);
+    }
+
+    let mut changed_files: Vec<String> = changed_set
+        .into_iter()
         .take(12)
+        .map(|p| truncate_utf8(&p, 64))
         .collect();
 
     let mut verify_blocks: Vec<String> = verify_report
@@ -98,8 +153,11 @@ pub fn build_advise_packet(
     let mut packet = AdvisePacket {
         branch,
         head_sha,
+        base_ref,
+        ahead_behind,
         dirty_count,
         changed_files: changed_files.clone(),
+        diff_stat: diff_stat.clone(),
         roles_summary: roles_summary.clone(),
         verify_blocks: verify_blocks.clone(),
         question: q.clone(),
@@ -108,7 +166,17 @@ pub fn build_advise_packet(
     let mut json = serde_json::to_string(&packet)
         .map_err(|e| BellhopError::Config(format!("Failed to serialize advise packet: {e}")))?;
 
-    // Shrink changed_files, verify_blocks, then question until strictly <= ADVISE_MAX_BYTES.
+    // Shrink diff_stat, changed_files, verify_blocks, then question until strictly <= ADVISE_MAX_BYTES.
+    while json.len() > ADVISE_MAX_BYTES && !diff_stat.is_empty() {
+        let next_len = (diff_stat.len() / 2).min(diff_stat.len().saturating_sub(32));
+        diff_stat = if next_len < 32 {
+            String::new()
+        } else {
+            truncate_utf8(&diff_stat, next_len)
+        };
+        packet.diff_stat = diff_stat.clone();
+        json = serde_json::to_string(&packet).unwrap();
+    }
     while json.len() > ADVISE_MAX_BYTES && !changed_files.is_empty() {
         changed_files.pop();
         packet.changed_files = changed_files.clone();
@@ -135,6 +203,71 @@ pub fn build_advise_packet(
     Ok((packet, json))
 }
 
+fn is_scratch_file(rel: &str) -> bool {
+    let norm = rel.replace('\\', "/");
+    norm == ".bellhop" || norm.starts_with(".bellhop/") || norm == ".tmp" || norm.starts_with(".tmp/")
+}
+
+/// Select the advisor provider, preferring a different model family from `lead`.
+pub fn select_advisor_provider<'a>(
+    cfg: &'a GlobalConfig,
+    provider_override: Option<&str>,
+) -> Result<Option<(String, &'a ProviderEntry, Option<String>)>> {
+    if let Some(explicit) = provider_override {
+        let p = cfg.providers.get(explicit).ok_or_else(|| {
+            BellhopError::Config(format!("Unknown provider '{explicit}' in config.toml."))
+        })?;
+        return Ok(Some((explicit.to_string(), p, None)));
+    }
+
+    let lead_family = cfg
+        .providers_for_role(RoleKind::Lead)
+        .into_iter()
+        .next()
+        .map(|(_, p)| canonical_model_family(p.kind, &p.model));
+
+    let mut candidates: Vec<(&str, &ProviderEntry)> = Vec::new();
+    for role in [
+        RoleKind::BlindReviewer,
+        RoleKind::Rescue,
+        RoleKind::Builder,
+        RoleKind::Lead,
+    ] {
+        for (name, entry) in cfg.providers_for_role(role) {
+            if !candidates.iter().any(|(n, _)| *n == name) {
+                candidates.push((name, entry));
+            }
+        }
+    }
+
+    if candidates.is_empty() {
+        return Ok(None);
+    }
+
+    if let Some(lf) = lead_family
+        && let Some((name, entry)) = candidates
+            .iter()
+            .copied()
+            .find(|(_, entry)| canonical_model_family(entry.kind, &entry.model) != lf)
+    {
+        return Ok(Some((name.to_string(), entry, None)));
+    }
+
+    let (fallback_name, fallback_entry) = cfg
+        .providers_for_role(RoleKind::Rescue)
+        .into_iter()
+        .chain(cfg.providers_for_role(RoleKind::BlindReviewer))
+        .chain(cfg.providers_for_role(RoleKind::Lead))
+        .next()
+        .unwrap_or(candidates[0]);
+    let warn = lead_family.map(|_| {
+        format!(
+            "Advisor '{fallback_name}' shares model family with `lead` — configure a cross-family provider for independent advice."
+        )
+    });
+    Ok(Some((fallback_name.to_string(), fallback_entry, warn)))
+}
+
 /// Run the read-only Meta-Advisor (`dry_run = true` spends 0 tokens and prints the packet).
 pub fn run_advise(
     repo_path: &Path,
@@ -152,30 +285,20 @@ pub fn run_advise(
     let (_, packet_json) = build_advise_packet(&repo_root, question, verify_report, &cfg)?;
     let packet_bytes = packet_json.len();
 
-    let (prov_name, entry) = if let Some(explicit) = provider_override {
-        let p = cfg.providers.get(explicit).ok_or_else(|| {
-            BellhopError::Config(format!("Unknown provider '{explicit}' in config.toml."))
-        })?;
-        (explicit.to_string(), p)
-    } else if let Some((n, p)) = cfg
-        .providers_for_role(RoleKind::Rescue)
-        .into_iter()
-        .chain(cfg.providers_for_role(RoleKind::Lead))
-        .next()
-    {
-        (n.to_string(), p)
-    } else if dry_run {
-        return Ok(AdviseReport {
-            dry_run: true,
-            provider: "<unconfigured>".to_string(),
-            packet_bytes,
-            packet_json,
-            response: None,
-            result: None,
-        });
-    } else {
+    let Some((prov_name, entry, warning)) = select_advisor_provider(&cfg, provider_override)? else {
+        if dry_run {
+            return Ok(AdviseReport {
+                dry_run: true,
+                provider: "<unconfigured>".to_string(),
+                warning: None,
+                packet_bytes,
+                packet_json,
+                response: None,
+                result: None,
+            });
+        }
         return Err(BellhopError::Config(
-            "No enabled provider configured for `rescue` or `lead`. Run `bellhop-ai setup`."
+            "No enabled provider configured for `blind_reviewer`, `rescue`, or `lead`. Run `bellhop-ai setup`."
                 .into(),
         ));
     };
@@ -184,6 +307,7 @@ pub fn run_advise(
         return Ok(AdviseReport {
             dry_run: true,
             provider: prov_name,
+            warning,
             packet_bytes,
             packet_json,
             response: None,
@@ -211,6 +335,7 @@ pub fn run_advise(
     Ok(AdviseReport {
         dry_run: false,
         provider: prov_name,
+        warning,
         packet_bytes,
         packet_json,
         response,
@@ -270,5 +395,91 @@ mod tests {
             "packet exceeded 2048 bytes: {}",
             json.len()
         );
+    }
+
+    #[test]
+    fn advise_packet_includes_committed_branch_diff_and_ahead_behind() {
+        let dir = TempDir::new().unwrap();
+        assert!(
+            Command::new("git")
+                .args(["init", "-b", "main"])
+                .current_dir(dir.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+        let git = GitRunner::new(dir.path()).unwrap();
+        git.run_checked(&["config", "user.name", "Bellhop Advise"])
+            .unwrap();
+        git.run_checked(&["config", "user.email", "bellhop-advise.invalid"])
+            .unwrap();
+        std::fs::write(dir.path().join("base.rs"), "pub fn base() {}\n").unwrap();
+        git.run_checked(&["add", "base.rs"]).unwrap();
+        git.run_checked(&["commit", "-m", "base"]).unwrap();
+        let base_sha = git.head_sha().unwrap();
+        git.run_checked(&["update-ref", "refs/remotes/origin/main", &base_sha])
+            .unwrap();
+        git.run_checked(&[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ])
+        .unwrap();
+
+        git.run_checked(&["checkout", "-b", "feat/branch-diff"]).unwrap();
+        std::fs::write(dir.path().join("feature.rs"), "pub fn feat() {}\n").unwrap();
+        git.run_checked(&["add", "feature.rs"]).unwrap();
+        git.run_checked(&["commit", "-m", "add feature"]).unwrap();
+
+        let cfg = GlobalConfig::default();
+        let (packet, json) =
+            build_advise_packet(dir.path(), "Riskiest gap in diff?", None, &cfg).unwrap();
+        assert!(json.len() <= ADVISE_MAX_BYTES);
+        assert_eq!(packet.dirty_count, 0);
+        assert_eq!(packet.base_ref.as_deref(), Some("origin/main"));
+        assert_eq!(packet.ahead_behind.as_deref(), Some("+1/-0"));
+        assert_eq!(packet.changed_files, vec!["feature.rs".to_string()]);
+        assert!(packet.diff_stat.contains("feature.rs"));
+    }
+
+    #[test]
+    fn advise_routes_cross_family_and_warns_when_only_same_family_available() {
+        use crate::global_config::{AuthRoute, BillingMode, OveragePolicy, ProviderKind};
+
+        let mk = |kind: ProviderKind, model: &str| ProviderEntry {
+            kind,
+            auth_route: AuthRoute::Subscription,
+            billing_mode: BillingMode::IncludedOnly,
+            overage_policy: OveragePolicy::ForbidOverage,
+            command: "echo".into(),
+            base_url: String::new(),
+            api_key_env: String::new(),
+            model: model.into(),
+            effort: "medium".into(),
+            scopes: vec![WorkerScope::ReadOnly],
+            quota_remaining: "unknown".into(),
+            enabled: true,
+            extra_args: Vec::new(),
+        };
+
+        let mut cfg = GlobalConfig::default();
+        cfg.providers
+            .insert("claude".into(), mk(ProviderKind::Claude, "sonnet-4.6"));
+        cfg.providers
+            .insert("codex".into(), mk(ProviderKind::Codex, "gpt-5.4"));
+        cfg.roles.lead = vec!["claude".into()];
+        cfg.roles.rescue = vec!["claude".into()];
+        cfg.roles.blind_reviewer = vec!["codex".into()];
+
+        let (picked, _, warn) = select_advisor_provider(&cfg, None).unwrap().unwrap();
+        assert_eq!(picked, "codex");
+        assert!(warn.is_none());
+
+        // Same-family only triggers a clear warning.
+        cfg.providers.remove("codex");
+        cfg.roles.blind_reviewer = vec!["claude".into()];
+        let (fallback, _, warn2) = select_advisor_provider(&cfg, None).unwrap().unwrap();
+        assert_eq!(fallback, "claude");
+        assert!(warn2.is_some());
     }
 }

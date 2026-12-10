@@ -15,7 +15,9 @@ use serde::Serialize;
 
 use crate::config::{GitAttribution, ProjectConfig};
 use crate::git::GitRunner;
-use crate::test_normalizer::{TestReceipt, execute_and_normalize_in_worktree};
+use crate::test_normalizer::{
+    TestReceipt, execute_and_normalize_in_worktree, extract_relative_output_paths,
+};
 use crate::trust::ApprovalStore;
 use crate::unicode::scan_repo_rules;
 use crate::{BellhopError, Result};
@@ -167,6 +169,16 @@ fn verify_in_clean_worktree(repo_path: &Path, opts: &VerifyOptions) -> Result<Ve
         }
     }
     let _guard = CleanWorktreeGuard { git: &git, wt_str };
+
+    if let Ok(loaded) = ProjectConfig::load_from_repo(&wt_dir) {
+        for rel_out in extract_relative_output_paths(&loaded.config.test_command) {
+            if let Some(parent) = rel_out.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                let _ = std::fs::create_dir_all(wt_dir.join(parent));
+            }
+        }
+    }
 
     let inner_opts = VerifyOptions {
         base_ref: resolved_base,

@@ -103,6 +103,8 @@ fn cli_hook_blocks_case_variant_secrets_secret_reads_and_shell_escapes() {
         r#"{"tool_name":"Read","tool_input":{"file_path":".env"}}"#,
         r#"{"tool_name":"Bash","tool_input":{"command":"cat .env"}}"#,
         r#"{"tool_name":"Bash","tool_input":{"command":"echo X=1 >> .env"}}"#,
+        r#"{"tool_name":"Grep","tool_input":{"pattern":"TOKEN","path":".","glob":".env*"}}"#,
+        r#"{"tool_name":"Bash","tool_input":{"command":"git show HEAD:.env"}}"#,
     ] {
         let out = run_hook_stdin(&["hook", "claude", "pre-tool-use", "--repo", &repo_str], deny_payload);
         assert!(out.status.success());
@@ -117,6 +119,8 @@ fn cli_hook_blocks_case_variant_secrets_secret_reads_and_shell_escapes() {
         r#"{"tool_name":"Read","tool_input":{"file_path":".env.example"}}"#,
         r#"{"tool_name":"Read","tool_input":{"file_path":"AGENTS.md"}}"#,
         r#"{"tool_name":"Bash","tool_input":{"command":"cat AGENTS.md"}}"#,
+        r#"{"tool_name":"Grep","tool_input":{"pattern":"pub","path":".","glob":"*.rs"}}"#,
+        r#"{"tool_name":"Bash","tool_input":{"command":"git show HEAD:.env.example"}}"#,
     ] {
         let out = run_hook_stdin(&["hook", "claude", "pre-tool-use", "--repo", &repo_str], allow_payload);
         assert!(out.status.success());

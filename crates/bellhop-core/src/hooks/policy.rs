@@ -63,6 +63,54 @@ pub fn is_secret_path(raw_path: &str) -> bool {
     lower.ends_with(".pem") || lower.ends_with(".key")
 }
 
+/// Return `true` when a search/grep glob pattern targets secret files (e.g. `.env*`, `*.pem`)
+/// without matching normal source/doc files.
+pub fn is_secret_glob(raw_glob: &str) -> bool {
+    let norm = raw_glob
+        .trim()
+        .trim_matches(|c| c == '"' || c == '\'')
+        .replace('\\', "/");
+    if norm.is_empty() {
+        return false;
+    }
+    if is_secret_path(&norm) {
+        return true;
+    }
+
+    let mut builder = GlobSetBuilder::new();
+    let Ok(direct) = GlobBuilder::new(&norm).case_insensitive(true).build() else {
+        return false;
+    };
+    builder.add(direct);
+    if !norm.contains('/')
+        && let Ok(nested) = GlobBuilder::new(&format!("**/{norm}"))
+            .case_insensitive(true)
+            .build()
+    {
+        builder.add(nested);
+    }
+    let Ok(globset) = builder.build() else {
+        return false;
+    };
+
+    const SECRET_PROBES: &[&str] = &[
+        ".env",
+        ".env.local",
+        ".env.production",
+        "sub/.env",
+        "sub/.env.local",
+        "id_rsa",
+        "id_ed25519",
+        "secret.pem",
+        "private.key",
+    ];
+    const BENIGN_PROBES: &[&str] = &["README.md", "src/main.rs"];
+
+    let hits_secret = SECRET_PROBES.iter().any(|p| !globset.matches(p).is_empty());
+    let hits_benign = BENIGN_PROBES.iter().any(|p| !globset.matches(p).is_empty());
+    hits_secret && !hits_benign
+}
+
 /// Build a `GlobSet` for `protected_paths`, case-insensitive on Windows and macOS.
 pub fn build_protected_globset(patterns: &[String]) -> Result<GlobSet> {
     let case_insensitive = cfg!(any(windows, target_os = "macos"));
@@ -153,7 +201,11 @@ pub fn check_shell_command(
     let tokens = tokenize_shell(command);
     for tok in &tokens {
         let candidate = tok.rsplit('=').next().unwrap_or(tok);
-        if is_secret_path(tok) || is_secret_path(candidate) {
+        let after_colon = candidate.rsplit_once(':').map(|(_, after)| after);
+        if is_secret_path(tok)
+            || is_secret_path(candidate)
+            || after_colon.is_some_and(is_secret_path)
+        {
             return Some(format!(
                 "Bellhop blocked shell access to secret file '{tok}'."
             ));
@@ -255,5 +307,23 @@ mod tests {
         assert_eq!(check_shell_command("cat AGENTS.md", root, &globset), None);
         assert_eq!(check_shell_command("cat .env.example", root, &globset), None);
         assert_eq!(check_shell_command("git status -sb", root, &globset), None);
+
+        // Git history reads of secrets must be blocked, while .env.example stays allowed.
+        assert!(check_shell_command("git show HEAD:.env", root, &globset).is_some());
+        assert!(check_shell_command("git show origin/main:web/.env.local", root, &globset).is_some());
+        assert_eq!(check_shell_command("git show HEAD:.env.example", root, &globset), None);
+    }
+
+    #[test]
+    fn secret_glob_blocks_env_patterns_and_allows_normal_globs() {
+        assert!(is_secret_glob(".env*"));
+        assert!(is_secret_glob("**/.env.*"));
+        assert!(is_secret_glob("*.pem"));
+        assert!(is_secret_glob("{.env,.env.*}"));
+
+        assert!(!is_secret_glob("*.rs"));
+        assert!(!is_secret_glob("*"));
+        assert!(!is_secret_glob("**/*"));
+        assert!(!is_secret_glob(".env.example"));
     }
 }

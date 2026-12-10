@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use regex::Regex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::config::ProjectConfig;
 use crate::git::GitRunner;
@@ -67,6 +67,55 @@ pub struct DigestReport {
     pub files_touched: usize,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct HandoffMeta {
+    next_step: String,
+    next_step_is_explicit: bool,
+    next_step_sha: String,
+}
+
+/// Saved explicit `--next` step loaded from `.bellhop/handoff-meta.json` or `.bellhop/HANDOFF.md`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedHandoffNext {
+    pub next_step: String,
+    pub written_sha: String,
+    pub is_stale: bool,
+}
+
+/// Read any saved explicit `--next` step for `SessionStart` inline surfacing.
+pub fn read_saved_handoff_next(
+    repo_root: &Path,
+    current_head_sha: &str,
+) -> Option<SavedHandoffNext> {
+    let handoff_path = repo_root.join(".bellhop").join("HANDOFF.md");
+    if !handoff_path.is_file() {
+        return None;
+    }
+
+    let meta_path = repo_root.join(".bellhop").join("handoff-meta.json");
+    if let Ok(text) = std::fs::read_to_string(&meta_path)
+        && let Ok(meta) = serde_json::from_str::<HandoffMeta>(&text)
+    {
+        let trimmed = meta.next_step.trim();
+        if meta.next_step_is_explicit && !trimmed.is_empty() {
+            return Some(SavedHandoffNext {
+                next_step: trimmed.to_string(),
+                written_sha: meta.next_step_sha.clone(),
+                is_stale: meta.next_step_sha != current_head_sha,
+            });
+        }
+        return None;
+    }
+
+    // Legacy HANDOFF.md without handoff-meta.json
+    let parsed = parse_explicit_next_from_handoff(&handoff_path)?;
+    Some(SavedHandoffNext {
+        next_step: parsed,
+        written_sha: current_head_sha.to_string(),
+        is_stale: false,
+    })
+}
+
 /// Generate `<repo>/.bellhop/HANDOFF.md` strictly under `2048` bytes from real Git + spec state.
 pub fn generate_handoff(
     repo_path: &Path,
@@ -83,7 +132,11 @@ pub fn generate_handoff(
     let base_sha = spec
         .as_ref()
         .map(|s| s.base_sha.clone())
-        .filter(|s| !s.is_empty());
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            git.infer_default_base_ref()
+                .and_then(|r| git.resolve_ref(&r).ok())
+        });
 
     let diff_stat = match &base_sha {
         Some(base) if base != &head_sha => git.diff_stat(base, &head_sha).unwrap_or_default(),
@@ -141,14 +194,40 @@ pub fn generate_handoff(
         }
     };
 
-    let next_step = match next_step_override {
-        Some(s) if !s.trim().is_empty() => s.trim().to_string(),
-        _ if !dirty_files.is_empty() => format!(
-            "Review/test uncommitted changes ({}) and run `bellhop-ai verify`.",
-            dirty_files.iter().take(4).cloned().collect::<Vec<_>>().join(", ")
-        ),
-        _ if !verified => "Run `bellhop-ai verify` to confirm checks, then inspect git diff.".to_string(),
-        _ => "Review diff for business logic & security, then commit/merge.".to_string(),
+    let (raw_next, is_explicit, written_sha, rendered_next) = match next_step_override {
+        Some(s) if !s.trim().is_empty() => {
+            let trimmed = s.trim().to_string();
+            (trimmed.clone(), true, head_sha.clone(), trimmed)
+        }
+        _ => {
+            let existing = load_existing_explicit_next(&repo_root, &head_sha);
+            if let Some((saved_step, saved_sha)) = existing {
+                let rendered = if saved_sha != head_sha {
+                    let short = &saved_sha[..saved_sha.len().min(7)];
+                    format!("{saved_step} *(written at `{short}`, HEAD moved)*")
+                } else {
+                    saved_step.clone()
+                };
+                (saved_step, true, saved_sha, rendered)
+            } else {
+                let generic = if !dirty_files.is_empty() {
+                    format!(
+                        "Review/test uncommitted changes ({}) and run `bellhop-ai verify`.",
+                        dirty_files
+                            .iter()
+                            .take(4)
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                } else if !verified {
+                    "Run `bellhop-ai verify` to confirm checks, then inspect git diff.".to_string()
+                } else {
+                    "Review diff for business logic & security, then commit/merge.".to_string()
+                };
+                (generic.clone(), false, head_sha.clone(), generic)
+            }
+        }
     };
 
     let content = render_handoff_within_budget(
@@ -159,13 +238,20 @@ pub fn generate_handoff(
         &constraints,
         &diff_stat,
         &dirty_files,
-        &next_step,
+        &rendered_next,
     );
 
     let out_dir = repo_root.join(".bellhop");
     std::fs::create_dir_all(&out_dir)?;
     let out_path = out_dir.join("HANDOFF.md");
     std::fs::write(&out_path, &content)?;
+    let meta = HandoffMeta {
+        next_step: raw_next,
+        next_step_is_explicit: is_explicit,
+        next_step_sha: written_sha,
+    };
+    let meta_path = out_dir.join("handoff-meta.json");
+    std::fs::write(&meta_path, serde_json::to_string_pretty(&meta).unwrap())?;
 
     Ok(HandoffReport {
         path: out_path,
@@ -174,9 +260,51 @@ pub fn generate_handoff(
         head_sha,
         base_sha,
         verified,
-        next_step,
+        next_step: rendered_next,
         content,
     })
+}
+
+fn is_generic_next_step(s: &str) -> bool {
+    let t = s.trim();
+    t.starts_with("Review/test uncommitted changes (")
+        || t.starts_with("Run `bellhop-ai verify` to confirm checks")
+        || t.starts_with("Review diff for business logic & security")
+}
+
+fn parse_explicit_next_from_handoff(handoff_path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(handoff_path).ok()?;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("- **Next Atomic Step:** ") {
+            let trimmed = rest.trim();
+            if !trimmed.is_empty() && !is_generic_next_step(trimmed) {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn load_existing_explicit_next(repo_root: &Path, current_head_sha: &str) -> Option<(String, String)> {
+    let meta_path = repo_root.join(".bellhop").join("handoff-meta.json");
+    if let Ok(text) = std::fs::read_to_string(&meta_path)
+        && let Ok(meta) = serde_json::from_str::<HandoffMeta>(&text)
+    {
+        let trimmed = meta.next_step.trim();
+        if meta.next_step_is_explicit && !trimmed.is_empty() {
+            let sha = if meta.next_step_sha.trim().is_empty() {
+                current_head_sha.to_string()
+            } else {
+                meta.next_step_sha
+            };
+            return Some((trimmed.to_string(), sha));
+        }
+        return None;
+    }
+
+    let handoff_path = repo_root.join(".bellhop").join("HANDOFF.md");
+    parse_explicit_next_from_handoff(&handoff_path)
+        .map(|step| (step, current_head_sha.to_string()))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -641,5 +769,33 @@ mod tests {
         let claims = check_claims(dir.path(), &["WORK_LOG.md".into()]).unwrap();
         assert_eq!(claims.stale_count, 0);
         assert!(claims.verified_count >= 2);
+    }
+
+    #[test]
+    fn auto_handoff_preserves_explicit_next_step_and_flags_when_head_moves() {
+        let (dir, git, base_sha) = setup_repo();
+        let rep = generate_handoff(dir.path(), Some("SENTINEL step"), None).unwrap();
+        assert!(rep.content.contains("SENTINEL step"));
+
+        // Automatic refresh (next_step_override = None) at same HEAD preserves SENTINEL.
+        let same_head = generate_handoff(dir.path(), None, None).unwrap();
+        assert!(same_head.content.contains("SENTINEL step"));
+        assert!(!same_head.content.contains("HEAD moved"));
+        let saved = read_saved_handoff_next(dir.path(), &base_sha).unwrap();
+        assert_eq!(saved.next_step, "SENTINEL step");
+        assert!(!saved.is_stale);
+
+        // Move HEAD forward and refresh automatically: still preserves SENTINEL with stale note.
+        std::fs::write(dir.path().join("src/lib.rs"), "pub fn compute_sum() -> i32 { 7 }\n")
+            .unwrap();
+        git.run_checked(&["add", "src/lib.rs"]).unwrap();
+        git.run_checked(&["commit", "-m", "advance head"]).unwrap();
+        let new_head = git.head_sha().unwrap();
+
+        let moved_head = generate_handoff(dir.path(), None, None).unwrap();
+        assert!(moved_head.content.contains("SENTINEL step"));
+        assert!(moved_head.content.contains("HEAD moved"));
+        let stale = read_saved_handoff_next(dir.path(), &new_head).unwrap();
+        assert!(stale.is_stale);
     }
 }
