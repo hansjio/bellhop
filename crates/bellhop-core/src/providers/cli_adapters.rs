@@ -287,6 +287,7 @@ mod tests {
                 quota_remaining: "unknown".into(),
                 enabled: true,
                 extra_args: Vec::new(),
+                allow_repo_selection: None,
             };
             let (argv, _) = build_isolated_cli_argv(&entry, &req, scratch.path()).unwrap();
             assert!(
@@ -309,6 +310,7 @@ mod tests {
             quota_remaining: "unknown".into(),
             enabled: true,
             extra_args: Vec::new(),
+            allow_repo_selection: None,
         };
         let (codex_argv, _) =
             build_isolated_cli_argv(&codex_with_effort, &req, scratch.path()).unwrap();
@@ -375,6 +377,7 @@ print(json.dumps({
             quota_remaining: "unknown".into(),
             enabled: true,
             extra_args: vec![shim.to_string_lossy().into_owned()],
+            allow_repo_selection: None,
         };
         let req = ProviderRequest {
             prompt: "test".into(),
@@ -442,6 +445,7 @@ print(json.dumps({
             quota_remaining: "unknown".into(),
             enabled: true,
             extra_args: Vec::new(),
+            allow_repo_selection: None,
         };
         let (claude_argv, _) = build_isolated_cli_argv(&claude, &req, scratch.path()).unwrap();
         assert!(claude_argv.windows(2).any(|w| w == ["--effort", "medium"]));

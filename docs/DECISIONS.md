@@ -91,10 +91,10 @@
    - `v0.1` core (`init`, `trust`, `verify`, `preflight`, `handoff`, `digest`/`check-claims`, `doctor`/`selftest`) and `v0.2.0` (tagged `v0.2.0` on `main`: cross-bucket delegation, billing/MCP firewall, short-path worktrees, blind cross-family `review`, atomic CAS `land`) are shipped.
    - Reserve `bellhop-ai` / `bellhop-ai-core` on `crates.io` / `PyPI` / `npm` prior to public launch (keeping the GitHub repository named `bellhop`).
 2. **Active Milestone (`v0.3.0` Phases 3A–3D):**
-   - **Phase 3A:** Single compiled native Rust hook dispatcher (`bellhop-ai hook <claude|codex|agy> <event>`) + `bellhop-ai install-hooks` with `.bellhop/worker.lock` recursion blocking and bounded `Stop` loop guard.
-   - **Phase 3B:** Ultra-thin 3-tool `stdio` MCP (`rmcp v3.12`, `default-features = false`), explicit `(model, effort)` isolation, `<= 2 KB` `advise`, and `W01`–`W07` waste warnings.
-   - **Phase 3C:** Trust-safe `.bellhop.toml` `[roles]`, managed-copy Loadout Manager, and dated `perks.toml` advisor.
-   - **Phase 3D:** 0-token 3,500-commit FPR certification, 4-arm `Harbor`/`ImpossibleBench`/`SWE-Refactor` paired ablations, local `history.jsonl` scoreboard, and scrubbed `feedback`.
+   - **Phase 3A (Implemented):** Single compiled native Rust hook dispatcher (`bellhop-ai hook <claude|codex|agy> <event>`) + `bellhop-ai install-hooks` with `.bellhop/worker.lock` recursion blocking, bounded `Stop` loop guard, and `#17`/`#20` secret-glob/`PreCompact`/`SessionStart` fixes.
+   - **Phase 3B (Implemented):** Ultra-thin 3-tool `stdio` MCP (`rmcp v3.12+`, `default-features = false`), explicit `(model, effort)` isolation, `verify --clean` (`#15`, `#19`), `<= 2 KB` cross-family `advise` (`#21`), and `W01`–`W07` waste warnings.
+   - **Phase 3C (Implemented — PR #24):** Trust-safe `.bellhop.toml` `[roles]` + `.bellhop/local.toml` stealth overlay, managed-copy Loadout Manager (`bellhop-ai loadout`), and dated `perks.toml` advisor (`bellhop-ai perks`).
+   - **Phase 3D (Next):** 0-token 3,500-commit FPR certification, 4-arm `Harbor`/`ImpossibleBench`/`SWE-Refactor` paired ablations, local `history.jsonl` scoreboard, and scrubbed `feedback`.
 3. **Deferred to `v1.0` / `v2.0`:**
    - Native Desktop App in pure Rust (`GPUI 0.3.0` + `gpui-kit` primary target, `Iced 0.14+` fallback) once `v0.3` schemas stabilize.
    - Offline classical ML routing / Tier-2 risk-ranking calibration strictly after deterministic rules and real `Harbor` logs exist.
