@@ -447,10 +447,11 @@ pub(super) fn validate_test_receipt(receipt: &TestReceipt, hard_blocks: &mut Vec
 
     if receipt.timed_out {
         let partial_note = format_partial_counts_note(receipt);
+        let failed_note = format_failed_tests_note(&receipt.failed_tests);
         hard_blocks.push(GateFinding {
             rule_id: "test_timeout".into(),
             message: format!(
-                "Test command timed out after {:.1}s ({partial_note}).",
+                "Test command timed out after {:.1}s ({partial_note}).{failed_note} Increase via --timeout <secs> or test_timeout_secs in .bellhop.toml / .bellhop/local.toml.",
                 receipt.duration_ms as f64 / 1000.0
             ),
             file: None,
@@ -487,10 +488,15 @@ pub(super) fn validate_test_receipt(receipt: &TestReceipt, hard_blocks: &mut Vec
         } else {
             String::new()
         };
+        let failed_note = if receipt.failed_tests.is_empty() {
+            String::new()
+        } else {
+            format!("{} ", format_failed_tests_note(&receipt.failed_tests).trim_start())
+        };
         hard_blocks.push(GateFinding {
             rule_id: "test_execution_failed".into(),
             message: format!(
-                "Host test command failed (exit {}; {partial_note}{})",
+                "Host test command failed (exit {}; {partial_note}{failed_note}{})",
                 receipt.exit_code, receipt.raw_excerpt
             ),
             file: None,
@@ -532,6 +538,19 @@ fn format_partial_counts_note(receipt: &TestReceipt) -> String {
             "partial: {} passed, {} failed, {} errors, {} skipped",
             receipt.passed, receipt.failed, receipt.errors, receipt.skipped
         )
+    }
+}
+
+fn format_failed_tests_note(failed_tests: &[String]) -> String {
+    if failed_tests.is_empty() {
+        return String::new();
+    }
+    let shown: Vec<&str> = failed_tests.iter().take(10).map(String::as_str).collect();
+    let extra = failed_tests.len().saturating_sub(shown.len());
+    if extra > 0 {
+        format!(" Failed tests: {} (+{extra} more).", shown.join(", "))
+    } else {
+        format!(" Failed tests: {}.", shown.join(", "))
     }
 }
 
@@ -654,6 +673,7 @@ mod tests {
             skipped: 0,
             probe_verified: true,
             banned_flags: Vec::new(),
+            failed_tests: Vec::new(),
             raw_excerpt: "E   FileNotFoundError: missing .tmp".into(),
         };
         let mut blocks = Vec::new();

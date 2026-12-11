@@ -24,6 +24,8 @@ struct PytestProbePayload {
     errors: usize,
     #[serde(default)]
     completed: bool,
+    #[serde(default)]
+    failed_tests: Vec<String>,
 }
 
 pub(super) fn run_pytest(
@@ -49,7 +51,13 @@ pub(super) fn run_pytest(
 import os
 
 _COUNTS = {"collected": 0, "passed": 0, "failed": 0, "skipped": 0, "errors": 0}
+_FAILED = []
+_FAILED_CAP = 20
 _SEEN = 0
+
+def _record_failed(nodeid):
+    if nodeid and nodeid not in _FAILED and len(_FAILED) < _FAILED_CAP:
+        _FAILED.append(nodeid)
 
 def _flush_probe(completed=False, exitstatus=None):
     out = os.environ.get("BELLHOP_PROBE_OUT", "")
@@ -63,6 +71,7 @@ def _flush_probe(completed=False, exitstatus=None):
         "skipped": _COUNTS["skipped"],
         "errors": _COUNTS["errors"],
         "completed": bool(completed),
+        "failed_tests": _FAILED,
     }
     if exitstatus is not None:
         payload["exitstatus"] = int(exitstatus)
@@ -84,12 +93,14 @@ def pytest_runtest_logreport(report):
             changed = True
         elif report.failed:
             _COUNTS["failed"] += 1
+            _record_failed(getattr(report, "nodeid", ""))
             changed = True
         elif report.skipped:
             _COUNTS["skipped"] += 1
             changed = True
     elif report.when in ("setup", "teardown") and report.failed:
         _COUNTS["errors"] += 1
+        _record_failed(getattr(report, "nodeid", ""))
         changed = True
     if changed:
         _SEEN += 1
@@ -138,6 +149,13 @@ def pytest_sessionfinish(session, exitstatus):
     };
 
     let (probe_verified, probe_counts) = read_pytest_probe(&probe_out, &nonce);
+    let mut failed_tests = probe_counts
+        .as_ref()
+        .map(|p| p.failed_tests.clone())
+        .unwrap_or_default();
+    if failed_tests.is_empty() && (out.timed_out || out.exit_code != 0) {
+        failed_tests = parse_pytest_failed_stdout(&out.stdout);
+    }
 
     let (mut total, mut passed, mut failed, mut errors, mut skipped) =
         match (junit_counts, probe_counts) {
@@ -167,7 +185,7 @@ def pytest_sessionfinish(session, exitstatus):
 
     let partial = out.timed_out || (out.exit_code != 0 && !probe_verified);
 
-    Ok(build_receipt(
+    let mut receipt = build_receipt(
         TestRunnerKind::Pytest,
         raw_cmd,
         &out,
@@ -181,7 +199,30 @@ def pytest_sessionfinish(session, exitstatus):
         },
         probe_verified,
         partial,
-    ))
+    );
+    receipt.failed_tests = failed_tests;
+    Ok(receipt)
+}
+
+fn parse_pytest_failed_stdout(stdout: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed
+            .strip_prefix("FAILED ")
+            .or_else(|| trimmed.strip_prefix("ERROR "))
+        else {
+            continue;
+        };
+        let nodeid = rest.split(" - ").next().unwrap_or(rest).trim();
+        if !nodeid.is_empty() && !out.iter().any(|existing| existing == nodeid) {
+            out.push(nodeid.to_string());
+            if out.len() >= 20 {
+                break;
+            }
+        }
+    }
+    out
 }
 
 fn read_pytest_probe(path: &Path, expected_nonce: &str) -> (bool, Option<PytestProbePayload>) {
@@ -391,6 +432,7 @@ fn build_receipt(
         skipped: counts.skipped,
         probe_verified,
         banned_flags: Vec::new(),
+        failed_tests: Vec::new(),
         raw_excerpt: excerpt_output(out, &counts),
     }
 }

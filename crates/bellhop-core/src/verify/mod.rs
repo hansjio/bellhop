@@ -74,6 +74,7 @@ pub struct VerifyOptions {
     pub prompt_trust_if_interactive: bool,
     pub show_progress: bool,
     pub timeout_secs: u64,
+    pub timeout_override: bool,
     pub approvals_path: Option<PathBuf>,
     pub sarif_out: Option<PathBuf>,
     pub claimed_files: Vec<String>,
@@ -97,6 +98,7 @@ impl Default for VerifyOptions {
             prompt_trust_if_interactive: false,
             show_progress: false,
             timeout_secs: 300,
+            timeout_override: false,
             approvals_path: None,
             sarif_out: None,
             claimed_files: Vec::new(),
@@ -517,6 +519,14 @@ fn execute_trusted_tests(
         }
     }
 
+    let effective_timeout_secs = if opts.timeout_override {
+        opts.timeout_secs
+    } else {
+        cfg.test_timeout_secs
+            .filter(|&secs| secs > 0)
+            .unwrap_or(opts.timeout_secs)
+    };
+
     if opts.show_progress {
         eprintln!("Running {test_cmd}...");
         let _ = std::io::stderr().flush();
@@ -525,7 +535,7 @@ fn execute_trusted_tests(
         repo_root,
         common_root.as_deref(),
         test_cmd,
-        Some(Duration::from_secs(opts.timeout_secs)),
+        Some(Duration::from_secs(effective_timeout_secs)),
     )?;
     checks::validate_test_receipt(&receipt, hard_blocks);
 
@@ -538,7 +548,7 @@ fn execute_trusted_tests(
             repo_root,
             common_root.as_deref(),
             test_cmd,
-            Some(Duration::from_secs(opts.timeout_secs)),
+            Some(Duration::from_secs(effective_timeout_secs)),
         )?;
         if !second.is_valid_pass() || (receipt.structured_proof && second.total != receipt.total) {
             hard_blocks.push(GateFinding {
@@ -568,7 +578,7 @@ fn execute_trusted_tests(
             base,
             changed_files,
             base_cmd,
-            opts.timeout_secs,
+            effective_timeout_secs,
             hard_blocks,
         )?;
     }
