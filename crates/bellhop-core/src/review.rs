@@ -309,14 +309,89 @@ pub fn parse_blind_verdict(exit_code: i32, output: &str) -> BlindVerdict {
     if exit_code != 0 {
         return BlindVerdict::ReviewerError;
     }
-    let upper = output.to_ascii_uppercase();
-    if upper.contains("FLAG_SPEC_CONTRADICTION") {
-        BlindVerdict::FlagSpecContradiction
-    } else if upper.contains("BUG_FOUND") || upper.contains("VERDICT: FAIL") {
-        BlindVerdict::BugFound
-    } else {
-        BlindVerdict::Clean
+
+    let lines: Vec<String> = output
+        .lines()
+        .map(normalize_verdict_line)
+        .filter(|line| !line.is_empty())
+        .collect();
+
+    // Pass 1: explicit `VERDICT: ...` lines (bottom-to-top so summary wins over earlier prose).
+    for line in lines.iter().rev() {
+        if is_prompt_echo(line) {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("VERDICT:") {
+            let value = rest.trim();
+            if value.contains("FLAG_SPEC_CONTRADICTION") {
+                return BlindVerdict::FlagSpecContradiction;
+            }
+            if value.contains("BUG_FOUND") || value.contains("FAIL") {
+                return BlindVerdict::BugFound;
+            }
+            if value.contains("CLEAN") || value.contains("PASS") {
+                return BlindVerdict::Clean;
+            }
+        }
     }
+
+    // Pass 2: standalone or line-prefixed verdict tokens, ignoring prompt echoes and negated prose.
+    for line in lines.iter().rev() {
+        if is_prompt_echo(line) || is_negated_verdict_prose(line) {
+            continue;
+        }
+        if line == "FLAG_SPEC_CONTRADICTION"
+            || line.starts_with("FLAG_SPEC_CONTRADICTION")
+            || is_line_prefixed_verdict(line, "FLAG_SPEC_CONTRADICTION")
+        {
+            return BlindVerdict::FlagSpecContradiction;
+        }
+        if line == "BUG_FOUND"
+            || line.starts_with("BUG_FOUND")
+            || is_line_prefixed_verdict(line, "BUG_FOUND")
+        {
+            return BlindVerdict::BugFound;
+        }
+        if line == "CLEAN" || line.starts_with("CLEAN") {
+            return BlindVerdict::Clean;
+        }
+    }
+
+    BlindVerdict::Clean
+}
+
+fn normalize_verdict_line(line: &str) -> String {
+    line.replace(['*', '`'], "")
+        .trim_matches(|c: char| c.is_whitespace() || matches!(c, '#' | '-' | '_' | '>'))
+        .to_ascii_uppercase()
+}
+
+fn is_prompt_echo(line: &str) -> bool {
+    line.contains("IF THE IMPLEMENTATION")
+        || line.contains("IF YOU FIND")
+        || line.contains("ONLY IF NO BUG")
+        || line.contains("OUTPUT ")
+}
+
+fn is_negated_verdict_prose(line: &str) -> bool {
+    line.contains("NO FLAG_SPEC_CONTRADICTION")
+        || line.contains("NO BUG_FOUND")
+        || line.contains("NOT A BUG_FOUND")
+        || line.contains("WITHOUT FLAG_SPEC_CONTRADICTION")
+        || line.contains("ZERO BUG_FOUND")
+        || line.contains("NO SPEC CONTRADICTION")
+        || line.contains("NONE FOUND")
+        || line.contains("NOT FOUND")
+}
+
+fn is_line_prefixed_verdict(line: &str, keyword: &str) -> bool {
+    let Some(rest) = line.strip_prefix("LINE ") else {
+        return false;
+    };
+    let Some((_, after_colon)) = rest.split_once(':') else {
+        return false;
+    };
+    after_colon.trim().starts_with(keyword)
 }
 
 fn format_adversarial_review_prompt(
@@ -338,9 +413,10 @@ fn format_adversarial_review_prompt(
     format!(
         "You are an independent adversarial code reviewer (read-only). You have NO access to any worker narrative.\n\
 Quote exact diff lines first before making any claim.\n\
-If the implementation contradicts the task spec or anti-goals, output `FLAG_SPEC_CONTRADICTION`.\n\
-If you find a concrete bug, security issue, or missing edge case, output `BUG_FOUND` and cite exact lines.\n\
-Only if no bug or spec contradiction exists, output `CLEAN`.\n\n\
+End your response with an explicit final verdict line:\n\
+- `VERDICT: FLAG_SPEC_CONTRADICTION` if the implementation contradicts the task spec or anti-goals.\n\
+- `VERDICT: BUG_FOUND` if you find a concrete bug, security issue, or missing edge case (cite exact lines).\n\
+- `VERDICT: CLEAN` only if no bug or spec contradiction exists.\n\n\
 ## Locked Task Spec (sha256: {spec_sha256})\n{task_spec}\n\n\
 ## Pinned Anti-Goals\n{}\n\n\
 ## Host Truth Gate Receipt\n- Status: {:?} ({})\n- Tests: {receipt_summary}\n- Touched Risk Surfaces: {}\n\n\
@@ -421,5 +497,31 @@ diff --git a/app.py b/app.py
         assert_eq!(parse_blind_verdict(0, "BUG_FOUND in auth"), BlindVerdict::BugFound);
         assert_eq!(parse_blind_verdict(0, "CLEAN"), BlindVerdict::Clean);
         assert_eq!(parse_blind_verdict(1, "error"), BlindVerdict::ReviewerError);
+        assert_eq!(
+            parse_blind_verdict(0, "No FLAG_SPEC_CONTRADICTION or BUG_FOUND.\nVERDICT: CLEAN"),
+            BlindVerdict::Clean
+        );
+        assert_eq!(
+            parse_blind_verdict(
+                0,
+                "Checked for FLAG_SPEC_CONTRADICTION; none found.\nCLEAN"
+            ),
+            BlindVerdict::Clean
+        );
+        assert_eq!(
+            parse_blind_verdict(
+                0,
+                "If the implementation contradicts the task spec or anti-goals, output FLAG_SPEC_CONTRADICTION.\nCLEAN"
+            ),
+            BlindVerdict::Clean
+        );
+        assert_eq!(
+            parse_blind_verdict(0, "- **VERDICT:** `BUG_FOUND` — null deref"),
+            BlindVerdict::BugFound
+        );
+        assert_eq!(
+            parse_blind_verdict(0, "VERDICT: FLAG_SPEC_CONTRADICTION"),
+            BlindVerdict::FlagSpecContradiction
+        );
     }
 }

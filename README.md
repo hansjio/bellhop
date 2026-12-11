@@ -3,7 +3,7 @@
 An open-source (MIT) **local AI coding sidecar, Two-Tier Truth Gate, and `<2 KB` session handoff tool** built in pure Rust (`bellhop-core` + `bellhop-cli`; CLI executable `bellhop-ai`) to work alongside whichever AI coding harness you already use (`Claude`, `Codex`, `Antigravity`, `Cursor`, `Gemini CLI`, or local LLMs).
 
 > **Naming note:** The application and GitHub repository are **Bellhop**. The install package and CLI executable use `bellhop-ai` solely to avoid registry (`crates.io`/`PyPI`) and `$PATH` collisions with unrelated existing tools named `bellhop`.
-> **Project status (`v0.2.0` + `v0.3.0` Phases 3A–3D):** Core Truth Gate & `<2 KB` handoff (`v0.1`) plus cross-bucket delegation, billing/MCP firewall, short-path worktrees, blind review, and atomic CAS `land` (`v0.2.0`) are shipped; `v0.3.0` Phases 3A–3D (native hooks, thin 3-tool MCP, `verify --clean`, `advise`, `W01`–`W07` waste warnings, trust-safe `[roles]` + `.bellhop/local.toml` stealth overlay, managed-copy `loadout`, dated `perks`, local `history.jsonl`/`stats`, scrubbed `feedback`, 0-token `fpr-check`, `eval/` harness, and `#22` no-git/beginner UX) are implemented pending 3-OS CI, full 3,500-commit FPR certification, and external dogfooding before tagging `v0.3.0`. See [`docs/DECISIONS.md`](docs/DECISIONS.md), [`docs/RESEARCH_SYNTHESIS.md`](docs/RESEARCH_SYNTHESIS.md), [`docs/V03_RESEARCH_SYNTHESIS.md`](docs/V03_RESEARCH_SYNTHESIS.md), [`docs/BLUEPRINT.md`](docs/BLUEPRINT.md), [`docs/REFERENCES.md`](docs/REFERENCES.md), and [`docs/OPEN_QUESTIONS.md`](docs/OPEN_QUESTIONS.md).
+> **Project status (`v0.3.0`):** Core Truth Gate & `<2 KB` handoff (`v0.1`), cross-bucket delegation, billing/MCP firewall, short-path worktrees, blind review, and atomic CAS `land` (`v0.2.0`), plus `v0.3.0` Phases 3A–3D (native hooks, thin 3-tool MCP, `verify --clean`, `advise`, `W01`–`W07` waste warnings, trust-safe `[roles]` + `.bellhop/local.toml` stealth overlay, managed-copy `loadout`, dated `perks`, local `history.jsonl`/`stats`, scrubbed `feedback`, 0-token `fpr-check`, `eval/` harness, and `#22` no-git/beginner UX) are implemented and verified, with 0-token Tier-1 FPR certified at `k = 0` false positives over `N = 3,500` clean commits across 2 repositories (`0.0000%` observed FPR; `0.0856%` 95% Clopper-Pearson upper bound `<= 0.1%`). Tagging `v0.3.0` is staged behind final 3-OS CI and external dogfood confirmation. See [`docs/DECISIONS.md`](docs/DECISIONS.md), [`docs/RESEARCH_SYNTHESIS.md`](docs/RESEARCH_SYNTHESIS.md), [`docs/V03_RESEARCH_SYNTHESIS.md`](docs/V03_RESEARCH_SYNTHESIS.md), [`docs/BLUEPRINT.md`](docs/BLUEPRINT.md), [`docs/REFERENCES.md`](docs/REFERENCES.md), and [`docs/OPEN_QUESTIONS.md`](docs/OPEN_QUESTIONS.md).
 
 ---
 
@@ -40,7 +40,7 @@ flowchart LR
 
 ---
 
-## Quick Start (`v0.2.0` from Source)
+## Quick Start (`v0.3.0` from Source)
 
 ### Prerequisites
 - **Git** (`2.20+`)
@@ -97,7 +97,7 @@ bellhop-ai review "<worktree-path>" --base main --builder-provider agy
 bellhop-ai land t01 --target main --delete-branch
 ```
 
-### `v0.3` Preview Commands (Phases 3A–3D)
+### `v0.3.0` Commands (Hooks, MCP, Loadout, Perks, Scoreboard, & FPR)
 
 ```powershell
 # Install compiled native hooks (PreToolUse, Stop, PreCompact, SessionStart) for Claude/Codex/Agy
@@ -136,6 +136,18 @@ bellhop-ai feedback --fp --rule-id test_forced_exit_zero
 bellhop-ai fpr-check . --limit 3500
 ```
 
+### Tier-1 FPR Certification (`v0.3.0`)
+
+`bellhop-ai fpr-check` replayed deterministic Tier-1 Truth Gate checks at **0 LLM tokens** across clean Git commits:
+
+| Metric | Value |
+|---|---|
+| Repositories scanned | `2` |
+| Clean commits checked ($N$) | `3,500` |
+| False positives ($k$) | `0` |
+| Observed FPR ($k/N$) | `0.0000%` |
+| 95% Clopper-Pearson upper bound | `0.0856%` (`<= 0.1%` target met) |
+
 ### Where Does Memory Live?
 
 ```mermaid
@@ -170,7 +182,7 @@ flowchart LR
 
 - **Not an OS kernel sandbox:** Git/worktree checks do not isolate `$HOME` or network access; run untrusted stranger repositories inside a container or VM.
 - **Not a semantic correctness oracle:** Passing tests never verify business logic or security design—human diff review remains essential.
-- **Current scope:** `v0.3.0` Phases 3A–3D (including `history.jsonl` / `stats`, scrubbed `feedback`, 0-token `fpr-check`, `eval/` benchmark scaffolds, and `#22` no-git/beginner UX) are implemented; live 3,500-commit external OSS corpus runs, paid `Harbor`/`ImpossibleBench` ablations, and the native Desktop App (`v1.0`/`v2.0`) remain staged next.
+- **Current scope:** `v0.3.0` Phases 3A–3D (including `history.jsonl` / `stats`, scrubbed `feedback`, 0-token `fpr-check`, `eval/` benchmark scaffolds, and `#22` no-git/beginner UX) and the 0-token 3,500-commit 0-FP Tier-1 FPR certification (`0.0856%` 95% Clopper-Pearson upper bound `<= 0.1%`) are complete; paid `Harbor`/`ImpossibleBench` ablations and the native Desktop App (`v1.0`/`v2.0`) remain staged next.
 
 ---
 

@@ -242,9 +242,9 @@ struct VerifyArgs {
     /// Plain-English explanation (>=8 chars) recorded when using `--unverified`.
     #[arg(long, requires = "unverified")]
     reason: Option<String>,
-    /// Maximum seconds to wait for the test command before timing out.
-    #[arg(long, default_value_t = 300)]
-    timeout: u64,
+    /// Maximum seconds to wait for the test command before timing out (overrides `test_timeout_secs`; default 300).
+    #[arg(long)]
+    timeout: Option<u64>,
     /// File path the AI claimed to edit; fails if it differs from the real git diff (repeatable).
     #[arg(long = "claim-file")]
     claim_files: Vec<String>,
@@ -532,7 +532,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 is_human_tty,
                 prompt_trust_if_interactive: is_human_tty && !json,
                 show_progress: !json,
-                timeout_secs: timeout,
+                timeout_secs: timeout.unwrap_or(300),
+                timeout_override: timeout.is_some(),
                 approvals_path: None,
                 sarif_out: sarif,
                 claimed_files: claim_files,

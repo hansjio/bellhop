@@ -631,4 +631,92 @@ def test_slow():
         "msg={}",
         timeout_block.message
     );
+    assert!(
+        timeout_block.message.contains("--timeout")
+            && timeout_block.message.contains("test_timeout_secs"),
+        "expected timeout configuration hint in msg={}",
+        timeout_block.message
+    );
+}
+
+#[test]
+fn pytest_timeout_surfaces_failed_test_names_and_timeout_hint() {
+    if !pytest_available() {
+        return;
+    }
+    let repo = TestRepo::new("python -m pytest");
+    std::fs::write(
+        repo.root().join("tests/test_app.py"),
+        r#"import time
+
+def test_passes_first():
+    assert True
+
+def test_fails_before_timeout():
+    assert 1 == 2
+
+def test_hangs_after_failure():
+    time.sleep(20)
+    assert True
+"#,
+    )
+    .unwrap();
+    repo.commit_all("add failing and slow tests");
+
+    let mut opts = repo.default_opts();
+    opts.timeout_secs = 5;
+    let rep = verify_repo(repo.root(), &opts).unwrap();
+    assert_eq!(rep.status, VerifyStatus::Blocked);
+    let rec = rep.test_receipt.as_ref().expect("receipt expected");
+    assert!(rec.timed_out);
+    assert!(
+        rec.failed_tests
+            .iter()
+            .any(|name| name.contains("test_fails_before_timeout")),
+        "expected test_fails_before_timeout in failed_tests={:?}",
+        rec.failed_tests
+    );
+    let timeout_block = rep
+        .hard_blocks
+        .iter()
+        .find(|b| b.rule_id == "test_timeout")
+        .expect("test_timeout block");
+    assert!(
+        timeout_block.message.contains("test_fails_before_timeout"),
+        "expected failed test name in msg={}",
+        timeout_block.message
+    );
+    assert!(
+        timeout_block.message.contains("--timeout")
+            && timeout_block.message.contains("test_timeout_secs"),
+        "expected timeout hint in msg={}",
+        timeout_block.message
+    );
+}
+
+#[test]
+fn verify_respects_project_test_timeout_secs_when_not_overridden() {
+    if !pytest_available() {
+        return;
+    }
+    let repo = TestRepo::new("python -m pytest");
+    std::fs::write(
+        repo.root().join(".bellhop.toml"),
+        "schema_version = 1\ntest_command = \"python -m pytest\"\ntest_timeout_secs = 2\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.root().join("tests/test_app.py"),
+        "import time\n\ndef test_slow():\n    time.sleep(15)\n    assert True\n",
+    )
+    .unwrap();
+    repo.commit_all("configure short test_timeout_secs");
+
+    let opts = repo.default_opts();
+    assert!(!opts.timeout_override);
+    let rep = verify_repo(repo.root(), &opts).unwrap();
+    assert_eq!(rep.status, VerifyStatus::Blocked);
+    let rec = rep.test_receipt.as_ref().expect("receipt expected");
+    assert!(rec.timed_out, "expected config test_timeout_secs=2 to trigger timeout");
+    assert!(rec.duration_ms < 12_000, "duration_ms={}", rec.duration_ms);
 }

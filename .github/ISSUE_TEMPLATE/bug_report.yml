@@ -19,7 +19,7 @@ body:
     attributes:
       label: bellhop-ai version & OS
       description: Output of `bellhop-ai --version` and your OS (e.g., Windows 11, macOS 15, Ubuntu 24.04).
-      placeholder: "bellhop-ai 0.2.0 / Windows 11"
+      placeholder: "bellhop-ai 0.3.0 / Windows 11"
     validations:
       required: true
   - type: textarea

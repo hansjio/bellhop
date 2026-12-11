@@ -37,6 +37,7 @@ const KNOWN_PROJECT_KEYS: &[&str] = &[
     "schema_version",
     "test_command",
     "base_test_command",
+    "test_timeout_secs",
     "worktree_root",
     "branch_prefix",
     "respect_agents_md",
@@ -122,6 +123,8 @@ pub struct ProjectConfig {
     pub test_command: String,
     #[serde(default)]
     pub base_test_command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_timeout_secs: Option<u64>,
     #[serde(default = "default_worktree_root")]
     pub worktree_root: String,
     #[serde(default = "default_branch_prefix")]
@@ -165,6 +168,7 @@ impl Default for ProjectConfig {
             schema_version: SCHEMA_VERSION,
             test_command: String::new(),
             base_test_command: String::new(),
+            test_timeout_secs: None,
             worktree_root: default_worktree_root(),
             branch_prefix: default_branch_prefix(),
             respect_agents_md: true,
@@ -283,6 +287,9 @@ fn overlay_local_config(base: &mut ProjectConfig, local: &ProjectConfig, local_t
     }
     if !local.base_test_command.trim().is_empty() {
         base.base_test_command = local.base_test_command.clone();
+    }
+    if local.test_timeout_secs.is_some() {
+        base.test_timeout_secs = local.test_timeout_secs;
     }
     if !local.roles.lead.is_empty() {
         base.roles.lead = local.roles.lead.clone();
@@ -615,5 +622,27 @@ blind_reviewer = ["codex"]
         let loaded = ProjectConfig::load_from_repo(dir.path()).unwrap();
         assert_eq!(loaded.config.test_command, "cargo test");
         assert_eq!(loaded.config.roles.blind_reviewer, vec!["codex"]);
+    }
+
+    #[test]
+    fn parses_and_overlays_test_timeout_secs() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(
+            dir.path().join(".bellhop.toml"),
+            "schema_version = 1\ntest_command = \"pytest\"\ntest_timeout_secs = 600\n",
+        )
+        .unwrap();
+        let base_loaded = ProjectConfig::load_from_repo(dir.path()).unwrap();
+        assert_eq!(base_loaded.config.test_timeout_secs, Some(600));
+        assert!(base_loaded.warnings.is_empty());
+
+        std::fs::create_dir_all(dir.path().join(".bellhop")).unwrap();
+        std::fs::write(
+            dir.path().join(".bellhop/local.toml"),
+            "schema_version = 1\ntest_timeout_secs = 900\n",
+        )
+        .unwrap();
+        let overlaid = ProjectConfig::load_from_repo(dir.path()).unwrap();
+        assert_eq!(overlaid.config.test_timeout_secs, Some(900));
     }
 }

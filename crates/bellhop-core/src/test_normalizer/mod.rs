@@ -50,6 +50,8 @@ pub struct TestReceipt {
     pub skipped: usize,
     pub probe_verified: bool,
     pub banned_flags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed_tests: Vec<String>,
     pub raw_excerpt: String,
 }
 
@@ -245,6 +247,7 @@ pub fn execute_and_normalize_in_worktree(
             skipped: 0,
             probe_verified: false,
             banned_flags,
+            failed_tests: Vec::new(),
             raw_excerpt: String::new(),
         });
     }

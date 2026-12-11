@@ -143,3 +143,27 @@
   - `77be3d8 Merge pull request #23 from hansjio/fix/dogfood-17-19-20-21`
   - `19e96ad fix(cli): box clap subcommand args and raise MSVC stack size for Windows CI`
   - `15a78a4 fix: resolve dogfooding bugs (#17, #19-#21) and polish --help (Refs #22)`
+
+## v0.3.0 Phase 3D, Community Standards, FPR Certification, & Release Prep (`verified_at: 212cdfe`)
+- **Summary:** Merged Phase 3D (`history.jsonl` scoreboard & `stats`, scrubbed `feedback`, 0-token `fpr-check`, `eval/` paired-ablation harness, `#22` no-git/beginner UX) and GitHub Community Standards (`CODE_OF_CONDUCT.md`, `CONTRIBUTING.md`, `SECURITY.md`, `ACCESSIBILITY.md`, issue/PR templates), recorded the 3,500-commit 0-FP Tier-1 FPR certification (`N = 3,500`, `k = 0`, `0.0000%` observed FPR, `0.0856%` 95% Clopper-Pearson upper bound `<= 0.1%`), and bumped the workspace version from `0.2.0` to `0.3.0`.
+- **Verification:** Local release checks (`cargo clippy`, `cargo test`, `pytest tests/test_kit.py`, `check-claims`, `verify`) queued for `release/v0.3.0` PR
+- **Commits:**
+  - `212cdfe docs: add GitHub Community Standards files (Fixes #26) (#27)`
+  - `4e1b1d7 feat(v0.3): Phase 3D scoreboard, feedback, 0-token FPR engine, eval harness, & #22 UX (#25)`
+- **Files Touched:**
+  - `.github/ISSUE_TEMPLATE/bug_report.yml`
+  - `.github/ISSUE_TEMPLATE/feature_request.yml`
+  - `.github/PULL_REQUEST_TEMPLATE.md`
+  - `ACCESSIBILITY.md`
+  - `CODE_OF_CONDUCT.md`
+  - `CONTRIBUTING.md`
+  - `Cargo.lock`
+  - `Cargo.toml`
+  - `README.md`
+  - `SECURITY.md`
+  - `WORK_LOG.md`
+  - `docs/DECISIONS.md`
+  - `docs/OPEN_QUESTIONS.md`
+  - `eval/README.md`
+  - `eval/run_fpr_corpus.py`
+  - `eval/run_paired_ablation.py`
