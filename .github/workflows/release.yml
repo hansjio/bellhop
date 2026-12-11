@@ -1,0 +1,102 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            archive: tar.gz
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: zip
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            archive: tar.gz
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Check tag matches Cargo version
+        shell: bash
+        run: |
+          cargo_version=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
+          if [ "v${cargo_version}" != "${GITHUB_REF_NAME%%-*}" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${cargo_version}" >&2
+            exit 1
+          fi
+
+      - name: Build release binary
+        run: cargo build --release --locked -p bellhop-cli --target ${{ matrix.target }}
+
+      - name: Package archive
+        shell: bash
+        run: |
+          name="bellhop-ai-${GITHUB_REF_NAME}-${{ matrix.target }}"
+          mkdir "dist-${name}"
+          bin="target/${{ matrix.target }}/release/bellhop-ai"
+          if [ "${{ matrix.archive }}" = "zip" ]; then bin="${bin}.exe"; fi
+          cp "$bin" LICENSE README.md "dist-${name}/"
+          mkdir -p out
+          if [ "${{ matrix.archive }}" = "zip" ]; then
+            7z a -tzip "out/${name}.zip" "./dist-${name}/*" > /dev/null
+          else
+            tar -czf "out/${name}.tar.gz" -C "dist-${name}" .
+          fi
+
+      - name: Upload archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: archive-${{ matrix.target }}
+          path: out/*
+          if-no-files-found: error
+
+  release:
+    name: publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download archives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: out
+          pattern: archive-*
+          merge-multiple: true
+
+      - name: Write SHA256SUMS.txt
+        working-directory: out
+        run: sha256sum *.tar.gz *.zip > SHA256SUMS.txt
+
+      - name: Create release
+        working-directory: out
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=""
+          case "${GITHUB_REF_NAME}" in *-*) flags="--prerelease" ;; esac
+          gh release create "${GITHUB_REF_NAME}" ./* \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "${GITHUB_REF_NAME}" \
+            --generate-notes \
+            --verify-tag \
+            ${flags}
