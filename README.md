@@ -8,7 +8,7 @@
 cargo install --locked --git https://github.com/hansjio/bellhop --tag v0.3.0 bellhop-cli
 bellhop-ai selftest     # proves it works on your machine
 bellhop-ai verify --base <commit-before-the-AI-work>   # checks everything committed since that commit
-bellhop-ai verify --allow-dirty                          # checks uncommitted edits while you iterate
+bellhop-ai verify --allow-dirty                          # only lets the run proceed with uncommitted files; the rule scan still reads committed changes only
 ```
 
 When the AI cheats, Bellhop stops it and exits with code `2`. Trimmed example:
@@ -20,7 +20,7 @@ Tier-1 Hard Blocks:
   - [test_forced_exit_zero] Test file calls sys.exit(0)/os._exit(0): 'tests/test_app.py'.
 ```
 
-The first time in a repo, run `bellhop-ai init` and then `bellhop-ai trust approve --from-config` so Bellhop only runs a test command you approved.
+The first time in a repo, run `bellhop-ai init` and then `bellhop-ai trust approve --from-config` so Bellhop only runs a test command you approved. Commit the generated `.bellhop.toml` before verifying, because uncommitted config changes are blocked (and `--allow-dirty` doesn't skip that). Commit your changes, then verify, so the rule scan sees them.
 
 ## Add it to GitHub Actions
 
@@ -35,7 +35,7 @@ In `--ci` mode Bellhop compares against the pull request's target branch automat
 
 ## Does it cry wolf?
 
-No. We replayed Bellhop's hard-block rules over **3,500 real commits from 2 repositories**, with no AI involved (0 tokens). It raised **0 false alarms**. Statistically, the true false-alarm rate is at most **0.0856%** (95% confidence). The certified run scanned two repositories; you can measure your own with `bellhop-ai fpr-check <repo1> <repo2> --limit 3500` (a new measurement of your repos, not a re-run of ours).
+No. We replayed Bellhop's hard-block rules over **3,500 real commits from 2 repositories**, with no AI involved (0 tokens). It raised **0 false alarms**. Statistically, the true false-alarm rate is at most **0.0856%** (95% confidence). This covers the diff-based rules (the replay doesn't run your tests, so test failures and timeouts aren't part of the number). The certified run scanned two repositories; you can measure your own with `bellhop-ai fpr-check <repo1> <repo2> --limit 3500` (a new measurement of your repos, not a re-run of ours).
 
 ## What it will not do
 
@@ -99,7 +99,10 @@ bellhop-ai preflight --prompt "fix login timeout" --write-spec
 
 # 4. Run the Two-Tier Truth Gate (or fork-safe CI mode with SARIF output)
 bellhop-ai verify
+# Pull requests: base is picked automatically from the PR target branch
 bellhop-ai verify --ci --sarif .bellhop/verify.sarif
+# Push runs (no PR): pass a base explicitly
+bellhop-ai verify --ci --base origin/main --sarif .bellhop/verify.sarif
 
 # 5. Generate <2 KB session handoff, update WORK_LOG.md, and verify doc claims
 bellhop-ai handoff --verify --next "Review diff and commit"
