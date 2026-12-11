@@ -1,13 +1,64 @@
 # Bellhop
 
-An open-source (MIT) **local AI coding sidecar, Two-Tier Truth Gate, and `<2 KB` session handoff tool** built in pure Rust (`bellhop-core` + `bellhop-cli`; CLI executable `bellhop-ai`) to work alongside whichever AI coding harness you already use (`Claude`, `Codex`, `Antigravity`, `Cursor`, `Gemini CLI`, or local LLMs).
+**A fast, zero-token safety check for code written by AI.** It runs on your machine or in CI, in milliseconds, and catches the tricks AI tools use to fake a passing build: edited test settings, tests that quit with "success", skipped checks, and more. Free, open source (MIT), pure Rust.
 
-> **Naming note:** The application and GitHub repository are **Bellhop**. The install package and CLI executable use `bellhop-ai` solely to avoid registry (`crates.io`/`PyPI`) and `$PATH` collisions with unrelated existing tools named `bellhop`.
-> **Project status (`v0.3.0`):** Core Truth Gate & `<2 KB` handoff (`v0.1`), cross-bucket delegation, billing/MCP firewall, short-path worktrees, blind review, and atomic CAS `land` (`v0.2.0`), plus `v0.3.0` Phases 3A–3D (native hooks, thin 3-tool MCP, `verify --clean`, `advise`, `W01`–`W07` waste warnings, trust-safe `[roles]` + `.bellhop/local.toml` stealth overlay, managed-copy `loadout`, dated `perks`, local `history.jsonl`/`stats`, scrubbed `feedback`, 0-token `fpr-check`, `eval/` harness, and `#22` no-git/beginner UX) are implemented and verified, with 0-token Tier-1 FPR certified at `k = 0` false positives over `N = 3,500` clean commits across 2 repositories (`0.0000%` observed FPR; `0.0856%` 95% Clopper-Pearson upper bound `<= 0.1%`). Tagging `v0.3.0` is staged behind final 3-OS CI and external dogfood confirmation. See [`docs/DECISIONS.md`](docs/DECISIONS.md), [`docs/RESEARCH_SYNTHESIS.md`](docs/RESEARCH_SYNTHESIS.md), [`docs/V03_RESEARCH_SYNTHESIS.md`](docs/V03_RESEARCH_SYNTHESIS.md), [`docs/BLUEPRINT.md`](docs/BLUEPRINT.md), [`docs/REFERENCES.md`](docs/REFERENCES.md), and [`docs/OPEN_QUESTIONS.md`](docs/OPEN_QUESTIONS.md).
+## Try it in 10 seconds
 
----
+```powershell
+cargo install --locked --git https://github.com/hansjio/bellhop --tag v0.3.0 bellhop-cli
+bellhop-ai selftest     # proves it works on your machine
+bellhop-ai verify       # run in any Git repo after your AI makes changes
+```
 
-## How Bellhop Works (`v0.1`)
+When the AI cheats, Bellhop stops it and exits with code `2`. Trimmed example:
+
+```text
+BLOCKED by 1 Tier-1 check(s) — fix before landing
+
+Tier-1 Hard Blocks:
+  - [test_forced_exit_zero] Test file calls sys.exit(0)/os._exit(0): 'tests/test_app.py'.
+```
+
+The first time in a repo, run `bellhop-ai init` and then `bellhop-ai trust approve --from-config` so Bellhop only runs a test command you approved.
+
+## Add it to GitHub Actions
+
+```yaml
+- uses: actions/checkout@v4
+  with: { fetch-depth: 0 }
+- run: cargo install --locked --git https://github.com/hansjio/bellhop --tag v0.3.0 bellhop-cli
+- run: bellhop-ai verify --ci --base origin/main
+```
+
+Pull requests from forks are safe: in `--ci` mode Bellhop reads its settings from the base branch, not from the PR. Prebuilt downloads (no Rust needed) are planned for a later release.
+
+## Does it cry wolf?
+
+No. We replayed Bellhop's hard-block rules over **3,500 real commits from 2 repositories**, with no AI involved (0 tokens). It raised **0 false alarms**. Statistically, the true false-alarm rate is at most **0.0856%** (95% confidence). Reproduce it with `bellhop-ai fpr-check . --limit 3500`.
+
+## What it will not do
+
+- It is **not a sandbox**. Run code you don't trust inside a container or VM.
+- It **does not prove your code is correct**. Passing checks mean "now review the diff", never "safe to merge".
+
+<details>
+<summary><b>More commands, diagrams, and details</b> (handoffs, delegation, hooks, MCP, stats, and more)</summary>
+
+Bellhop also writes a short (`<2 KB`) session handoff from real Git state, can hand tasks to other AI tools in isolated worktrees, and installs native hooks for Claude, Codex, and Antigravity. The CLI executable is `bellhop-ai`; the project is **Bellhop** (the package name avoids clashing with unrelated tools called `bellhop`). Design notes: [`docs/DECISIONS.md`](docs/DECISIONS.md), [`docs/BLUEPRINT.md`](docs/BLUEPRINT.md).
+
+**Requirements to build from source:** Git `2.20+` and Rust `1.89+`. To work on Bellhop itself, run `cargo install --path crates/bellhop-cli`.
+
+Example `bellhop-ai selftest` output:
+
+```text
+Selftest: PASS
+  [OK] init_config: Created minimal .bellhop.toml respecting AGENTS.md
+  [OK] workspace_trust: Failed closed before approval and succeeded after SHA-256 approval
+  [OK] verify_clean: Clean commit status: Passed
+  [OK] verify_blocks_cheats: Blocked cheat commit with 3 Tier-1 rule(s)
+  [OK] handoff_and_claims: Handoff 389 bytes; verified 2 claims
+```
+### How Bellhop Works (`v0.1`)
 
 ```mermaid
 flowchart LR
@@ -20,7 +71,7 @@ flowchart LR
     R --> H["bellhop-ai handoff & digest<br/>(&lt;2 KB .bellhop/HANDOFF.md + WORK_LOG.md)"]
 ```
 
-## How Cross-Bucket Delegation Works (`v0.2.0`)
+### How Cross-Bucket Delegation Works (`v0.2.0`)
 
 ```mermaid
 flowchart LR
@@ -30,36 +81,6 @@ flowchart LR
     B --> MR["MARCH Blind Review<br/>(stripped diff -> cross-family reviewer)"]
     MR --> VG["bellhop-ai verify<br/>(rebased post-merge Truth Gate)"]
     VG --> CAS["bellhop-ai land<br/>(3-arg git update-ref CAS + cleanup)"]
-```
-
-### Why Bellhop
-- **Never trust *"All tests pass!"* blindly:** `bellhop-ai verify` runs the project's test command directly on the host (`pytest`, `vitest`, `jest`, `go test`, `cargo nextest`, `cargo test`) with out-of-repo proof capture and separates **Tier-1 Hard Blocks** (exit code `2`) from non-blocking **Tier-2 Advisories**.
-- **Stop becoming a "meat proxy":** Instead of printing `"SAFE TO MERGE"`, passing checks emit *"Checks passed — review diff (business logic & security unverified)"*, highlight concrete `Human Review Focus` cues, and list what was **Not checked**.
-- **Survive session resets under `<2 KB`:** `bellhop-ai handoff` writes `.bellhop/HANDOFF.md` (`<= 2048` bytes) from real Git state, keeping `HEAD` SHA, test status, pinned `Do-Not` constraints, and next atomic step intact, while `digest` and `check-claims` keep `WORK_LOG.md` anchored to real files and commits.
-- **Guard against untrusted repos & invisible prompt injection:** Repo-defined test commands stay blocked until explicitly approved in `~/.config/bellhop-ai/approvals.toml` (`SHA-256`), and `doctor` / `verify` scan `AGENTS.md`, `CLAUDE.md`, `SKILL.md`, and `.cursor/rules/*` for zero-width, bidi, and Unicode Tag characters.
-
----
-
-## Quick Start (`v0.3.0` from Source)
-
-### Prerequisites
-- **Git** (`2.20+`)
-- **Rust toolchain** (`1.89+`, `cargo` / `rustc`)
-
-### Build, Install, & Self-Test
-```powershell
-cargo install --path crates/bellhop-cli
-bellhop-ai selftest
-```
-
-Example `bellhop-ai selftest` output:
-```text
-Selftest: PASS
-  [OK] init_config: Created minimal .bellhop.toml respecting AGENTS.md
-  [OK] workspace_trust: Failed closed before approval and succeeded after SHA-256 approval
-  [OK] verify_clean: Clean commit status: Passed
-  [OK] verify_blocks_cheats: Blocked cheat commit with 3 Tier-1 rule(s)
-  [OK] handoff_and_claims: Handoff 389 bytes; verified 2 claims
 ```
 
 ### Core `v0.1` + `v0.2` Commands
@@ -136,18 +157,6 @@ bellhop-ai feedback --fp --rule-id test_forced_exit_zero
 bellhop-ai fpr-check . --limit 3500
 ```
 
-### Tier-1 FPR Certification (`v0.3.0`)
-
-`bellhop-ai fpr-check` replayed deterministic Tier-1 Truth Gate checks at **0 LLM tokens** across clean Git commits:
-
-| Metric | Value |
-|---|---|
-| Repositories scanned | `2` |
-| Clean commits checked ($N$) | `3,500` |
-| False positives ($k$) | `0` |
-| Observed FPR ($k/N$) | `0.0000%` |
-| 95% Clopper-Pearson upper bound | `0.0856%` (`<= 0.1%` target met) |
-
 ### Where Does Memory Live?
 
 ```mermaid
@@ -165,9 +174,8 @@ flowchart LR
 
 - **Stealth / OSS mode (`.bellhop/local.toml`):** Local-only overrides (`test_command`, `[roles]`, muted advisories) that stay untracked in upstream team/OSS PRs.
 
----
 
-## Two-Tier Truth Gate Overview
+### Two-Tier Truth Gate Overview
 
 | Tier | Behavior | Examples |
 |---|---|---|
@@ -176,26 +184,19 @@ flowchart LR
 
 - **Human-Only Escape Hatch:** `--unverified --reason "..."` works **only** on an interactive TTY (strictly disabled in `--ci` and non-TTY agent shells) and writes a permanent `UNVERIFIED` entry to `.bellhop/unverified-audit.jsonl`.
 
----
 
-## Explicit Limitations
 
-- **Not an OS kernel sandbox:** Git/worktree checks do not isolate `$HOME` or network access; run untrusted stranger repositories inside a container or VM.
-- **Not a semantic correctness oracle:** Passing tests never verify business logic or security design—human diff review remains essential.
-- **Current scope:** `v0.3.0` Phases 3A–3D (including `history.jsonl` / `stats`, scrubbed `feedback`, 0-token `fpr-check`, `eval/` benchmark scaffolds, and `#22` no-git/beginner UX) and the 0-token 3,500-commit 0-FP Tier-1 FPR certification (`0.0856%` 95% Clopper-Pearson upper bound `<= 0.1%`) are complete; paid `Harbor`/`ImpossibleBench` ablations and the native Desktop App (`v1.0`/`v2.0`) remain staged next.
-
----
-
-## Repository Layout
+### Repository Layout
 
 | Folder | Contents |
 |---|---|
-| `crates/bellhop-core/` | Pure-Rust core library (`git`, `config`, `global_config`, `trust`, `firewall`, `worktree`, `providers`, `review`, `process`, `unicode`, `test_normalizer`, `verify`, `preflight`, `handoff`, `doctor`, `hooks`, `advise`, `waste`, `loadout`, `perks`, `scoreboard`) |
+| `crates/bellhop-core/` | Pure-Rust core library (`git`, `config`, `trust`, `firewall`, `worktree`, `providers`, `review`, `verify`, `preflight`, `handoff`, `doctor`, `hooks`, `advise`, `waste`, `loadout`, `perks`, `scoreboard`, and more) |
 | `crates/bellhop-cli/` | Thin `bellhop-ai` CLI binary and end-to-end integration tests |
-| `eval/` | Python 3.12+ benchmark harness (`run_fpr_corpus.py`, `run_paired_ablation.py`) kept strictly separate from Rust runtime |
-| `docs/` | Locked decisions ([`DECISIONS.md`](docs/DECISIONS.md)), research syntheses ([`RESEARCH_SYNTHESIS.md`](docs/RESEARCH_SYNTHESIS.md), [`V03_RESEARCH_SYNTHESIS.md`](docs/V03_RESEARCH_SYNTHESIS.md)), and staged blueprint ([`BLUEPRINT.md`](docs/BLUEPRINT.md)) |
-| `queue/`, `discovery/`, `templates/` | Legacy v0 Windows PowerShell scripts and starter templates (reference during migration) |
-| `tests/` | Legacy PowerShell kit and repo hygiene suite (`tests/test_kit.py`) |
+| `eval/` | Python 3.12+ benchmark harness, kept separate from the Rust runtime |
+| `docs/` | Locked decisions, research notes, and the staged blueprint |
+| `queue/`, `discovery/`, `templates/`, `tests/` | Legacy v0 PowerShell kit and repo-hygiene tests (being removed) |
+
+</details>
 
 ## License
 
