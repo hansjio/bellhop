@@ -34,23 +34,12 @@ jobs:
       - name: Run Rust workspace tests
         run: cargo test --workspace
 
-      - name: Check repository hygiene (Unix)
-        if: runner.os != 'Windows'
+      - name: Check repository hygiene
+        shell: bash
         run: |
-          if python3 -m pytest --version >/dev/null 2>&1; then
-            python3 -m pytest tests/test_kit.py -k "test_no_forbidden_words or test_ps1_files_ascii_only"
-          else
-            python3 -m venv /tmp/bellhop-ci-venv
-            /tmp/bellhop-ci-venv/bin/pip install -q pytest
-            /tmp/bellhop-ci-venv/bin/pytest tests/test_kit.py -k "test_no_forbidden_words or test_ps1_files_ascii_only"
-          fi
-
-      - name: Check repository hygiene & PowerShell legacy suite (Windows)
-        if: runner.os == 'Windows'
-        run: |
-          python -m pytest --version 2>$null
-          if ($LASTEXITCODE -ne 0) { python -m pip install -q pytest }
-          python -m pytest tests/test_kit.py
+          if python3 -m pytest --version >/dev/null 2>&1; then PY=python3; else PY=python; fi
+          if ! $PY -m pytest --version >/dev/null 2>&1; then $PY -m pip install -q pytest; fi
+          $PY -m pytest tests/test_kit.py
 
       - name: Run fork-safe Truth Gate on PR
         if: github.event_name == 'pull_request'
