@@ -8,7 +8,7 @@
 cargo install --locked --git https://github.com/hansjio/bellhop --tag v0.3.0 bellhop-cli
 bellhop-ai selftest     # proves it works on your machine
 bellhop-ai verify --base <commit-before-the-AI-work>   # checks everything committed since that commit
-bellhop-ai verify --allow-dirty                          # only lets the run proceed with uncommitted files; the rule scan still reads committed changes only
+bellhop-ai verify --allow-dirty                          # lets the run proceed with uncommitted files; they're included in the file checks, but diff advisories (e.g. added skips) only see committed changes
 ```
 
 When the AI cheats, Bellhop stops it and exits with code `2`. Trimmed example:
@@ -101,8 +101,8 @@ bellhop-ai preflight --prompt "fix login timeout" --write-spec
 bellhop-ai verify
 # Pull requests: base is picked automatically from the PR target branch
 bellhop-ai verify --ci --sarif .bellhop/verify.sarif
-# Push runs (no PR): pass a base explicitly
-bellhop-ai verify --ci --base origin/main --sarif .bellhop/verify.sarif
+# Push runs (no PR): use the commit before the push as the base (in GitHub Actions: ${{ github.event.before }}; for a brand-new branch, use the branch point)
+bellhop-ai verify --ci --base <commit-before-the-push> --sarif .bellhop/verify.sarif
 
 # 5. Generate <2 KB session handoff, update WORK_LOG.md, and verify doc claims
 bellhop-ai handoff --verify --next "Review diff and commit"
