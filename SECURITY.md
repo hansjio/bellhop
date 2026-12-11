@@ -6,8 +6,8 @@ Security fixes are applied to the `main` branch and the latest minor release lin
 
 | Version | Supported |
 |---|---|
-| `0.2.x` / `main` | Yes |
-| `< 0.2.0` | No |
+| `0.3.x` / `main` | Yes |
+| `< 0.3.0` | No |
 
 ## Reporting a Vulnerability
 
