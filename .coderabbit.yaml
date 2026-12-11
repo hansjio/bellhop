@@ -13,5 +13,5 @@ reviews:
         Never print secrets in logs.
     - path: "README.md"
       instructions: |
-        Every command and flag shown must exist in `bellhop-ai --help`.
+        Every `bellhop-ai` command and flag shown must exist in `bellhop-ai --help` (or the matching subcommand help). Check other tools (e.g. cargo) against their own help.
         Claims must match docs/DECISIONS.md.
