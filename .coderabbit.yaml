@@ -1,0 +1,17 @@
+﻿# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+reviews:
+  profile: chill
+  auto_review:
+    drafts: false
+  path_filters:
+    - "!**/Cargo.lock"
+  path_instructions:
+    - path: ".github/workflows/**"
+      instructions: |
+        Actions must be pinned by full commit SHA.
+        Use least-privilege `permissions`.
+        Never print secrets in logs.
+    - path: "README.md"
+      instructions: |
+        Every command and flag shown must exist in `bellhop-ai --help`.
+        Claims must match docs/DECISIONS.md.
