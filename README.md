@@ -198,7 +198,7 @@ flowchart LR
 | `crates/bellhop-cli/` | Thin `bellhop-ai` CLI binary and end-to-end integration tests |
 | `eval/` | Python 3.12+ benchmark harness, kept separate from the Rust runtime |
 | `docs/` | Locked decisions, research notes, and the staged blueprint |
-| `queue/`, `discovery/`, `templates/`, `tests/` | Legacy v0 PowerShell kit and repo-hygiene tests (being removed) |
+| `tests/` | Repo-hygiene check (`tests/test_kit.py`): no forbidden words, emails, or account IDs in tracked files |
 
 </details>
 
