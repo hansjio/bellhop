@@ -18,7 +18,8 @@ use bellhop_core::git::GitRunner;
 use bellhop_core::global_config::{GlobalConfig, RoleKind, WorkerScope};
 use bellhop_core::handoff::generate_handoff;
 use bellhop_core::hooks::guard::is_delegated_worker;
-use bellhop_core::providers::{ProviderRequest, run_provider};
+use bellhop_core::config::ProjectConfig;
+use bellhop_core::providers::{ProviderRequest, collect_worktree_extra_dirs, run_provider};
 use bellhop_core::verify::{VerifyOptions, verify_repo};
 use bellhop_core::worktree::WorktreeManager;
 use bellhop_core::{BellhopError, Result};
@@ -261,12 +262,22 @@ fn handle_delegate(args: &Value) -> std::result::Result<Value, ToolDispatchError
         .create(&task_id, None)
         .map_err(|e| ToolDispatchError::ToolFailed(format!("worktree create failed: {e}")))?;
 
+    let extra_dirs = if scope == WorkerScope::WorktreeWrite {
+        let test_cmd = ProjectConfig::load_from_repo(mgr.repo_root())
+            .map(|p| p.config.test_command)
+            .unwrap_or_default();
+        collect_worktree_extra_dirs(mgr.repo_root(), &wt.path, &test_cmd)
+    } else {
+        Vec::new()
+    };
+
     let req = ProviderRequest {
         prompt: task,
         scope,
         model_override: None,
         effort_override: None,
         timeout_secs: 600,
+        extra_dirs,
     };
     let res = run_provider(prov_name, entry, &req, &wt.path)
         .map_err(|e| ToolDispatchError::ToolFailed(format!("delegate failed: {e}")))?;

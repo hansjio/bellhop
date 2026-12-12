@@ -10,8 +10,8 @@ use bellhop_core::config::ProjectConfig;
 use bellhop_core::git::GitRunner;
 use bellhop_core::global_config::{GlobalConfig, RoleKind, WorkerScope};
 use bellhop_core::providers::{
-    ProviderRequest, canonical_model_family, detect_installed_providers, run_provider,
-    setup_global_config,
+    ProviderRequest, canonical_model_family, collect_worktree_extra_dirs,
+    detect_installed_providers, run_provider, setup_global_config,
 };
 use bellhop_core::review::{
     BlindVerdict, build_blind_review_bundle, run_blind_review_for_family,
@@ -352,12 +352,22 @@ pub fn cmd_delegate(
         })?
     };
 
+    let extra_dirs = if worker_scope == WorkerScope::WorktreeWrite {
+        let test_cmd = ProjectConfig::load_from_repo(mgr.repo_root())
+            .map(|p| p.config.test_command)
+            .unwrap_or_default();
+        collect_worktree_extra_dirs(mgr.repo_root(), &wt.path, &test_cmd)
+    } else {
+        Vec::new()
+    };
+
     let req = ProviderRequest {
         prompt,
         scope: worker_scope,
         model_override: model.clone(),
         effort_override: effort.clone(),
         timeout_secs: timeout,
+        extra_dirs,
     };
     let res = run_provider(prov_name, entry, &req, &wt.path)?;
 
@@ -402,6 +412,9 @@ pub fn cmd_delegate(
         );
         if let Some(wip) = wip_sha {
             anstream::println!("  quota cooldown WIP commit saved: {wip}");
+        }
+        for warn in &res.sandbox_warnings {
+            anstream::println!("  warning [sandbox]: {warn}");
         }
         if !res.output.trim().is_empty() {
             anstream::println!("\n{}", res.output.trim());

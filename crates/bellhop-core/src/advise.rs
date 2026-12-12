@@ -326,6 +326,7 @@ pub fn run_advise(
         model_override: None,
         effort_override: None,
         timeout_secs,
+        extra_dirs: Vec::new(),
     };
     let res = run_provider(&prov_name, entry, &req, &repo_root)?;
     let response = if res.output.trim().is_empty() {

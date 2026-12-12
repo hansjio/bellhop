@@ -84,6 +84,12 @@ pub fn build_isolated_cli_argv(
                 argv.push("--effort".into());
                 argv.push(effort.trim().to_string());
             }
+            if req.scope == WorkerScope::WorktreeWrite {
+                for dir in &req.extra_dirs {
+                    argv.push("--add-dir".into());
+                    argv.push(dir.to_string_lossy().into_owned());
+                }
+            }
             argv.extend(entry.extra_args.iter().cloned());
             argv.push("-p".into());
             // Pass prompt over stdin so multi-line prompts never break `.cmd` escaping.
@@ -108,6 +114,12 @@ pub fn build_isolated_cli_argv(
             if !model.is_empty() {
                 argv.push("-m".into());
                 argv.push(model.to_string());
+            }
+            if req.scope == WorkerScope::WorktreeWrite {
+                for dir in &req.extra_dirs {
+                    argv.push("--add-dir".into());
+                    argv.push(dir.to_string_lossy().into_owned());
+                }
             }
             argv.extend(entry.extra_args.iter().cloned());
             argv.push("-".into());
@@ -138,6 +150,12 @@ pub fn build_isolated_cli_argv(
                 argv.push("--effort".into());
                 argv.push(effort.trim().to_string());
             }
+            if req.scope == WorkerScope::WorktreeWrite {
+                for dir in &req.extra_dirs {
+                    argv.push("--add-dir".into());
+                    argv.push(dir.to_string_lossy().into_owned());
+                }
+            }
             argv.extend(entry.extra_args.iter().cloned());
             argv.push("-p".into());
             argv.push(req.prompt.clone());
@@ -152,6 +170,12 @@ pub fn build_isolated_cli_argv(
             if !model.is_empty() {
                 argv.push("-m".into());
                 argv.push(model.to_string());
+            }
+            if req.scope == WorkerScope::WorktreeWrite {
+                for dir in &req.extra_dirs {
+                    argv.push("--add-dir".into());
+                    argv.push(dir.to_string_lossy().into_owned());
+                }
             }
             argv.extend(entry.extra_args.iter().cloned());
             argv.push("-p".into());
@@ -263,6 +287,7 @@ mod tests {
             model_override: None,
             effort_override: None,
             timeout_secs: 30,
+            extra_dirs: Vec::new(),
         };
 
         for (kind, expected_flag) in [
@@ -385,6 +410,7 @@ print(json.dumps({
             model_override: None,
             effort_override: None,
             timeout_secs: 15,
+            extra_dirs: Vec::new(),
         };
 
         // Note: `python <shim> -p test` executes shim directly with `--strict-mcp-config` before shim?
@@ -429,6 +455,7 @@ print(json.dumps({
             model_override: None,
             effort_override: Some("medium".into()),
             timeout_secs: 15,
+            extra_dirs: Vec::new(),
         };
 
         let claude = ProviderEntry {
@@ -472,5 +499,50 @@ print(json.dumps({
         assert!(validate_codex_model_effort("gpt-6.2-sol", "turbo").is_err());
         assert!(validate_codex_model_effort("gpt-5-mini", "xhigh").is_err());
         assert!(validate_codex_model_effort("gpt-6.2-sol", "high").is_ok());
+    }
+
+    #[test]
+    fn passes_add_dir_only_in_worktree_write_scope() {
+        let scratch = TempDir::new().unwrap();
+        let extra = vec![PathBuf::from("/tmp/repo/.git"), PathBuf::from("/tmp/repo/.venv")];
+        let base_entry = ProviderEntry {
+            kind: ProviderKind::Claude,
+            auth_route: AuthRoute::Subscription,
+            billing_mode: BillingMode::IncludedOnly,
+            overage_policy: OveragePolicy::ForbidOverage,
+            command: "echo".into(),
+            base_url: String::new(),
+            api_key_env: String::new(),
+            model: String::new(),
+            effort: String::new(),
+            scopes: vec![WorkerScope::ReadOnly, WorkerScope::WorktreeWrite],
+            quota_remaining: "unknown".into(),
+            enabled: true,
+            extra_args: Vec::new(),
+            allow_repo_selection: None,
+        };
+
+        let read_req = ProviderRequest {
+            prompt: "read".into(),
+            scope: WorkerScope::ReadOnly,
+            model_override: None,
+            effort_override: None,
+            timeout_secs: 10,
+            extra_dirs: extra.clone(),
+        };
+        let (read_argv, _) = build_isolated_cli_argv(&base_entry, &read_req, scratch.path()).unwrap();
+        assert!(!read_argv.iter().any(|a| a == "--add-dir"));
+
+        let write_req = ProviderRequest {
+            scope: WorkerScope::WorktreeWrite,
+            ..read_req
+        };
+        for kind in [ProviderKind::Claude, ProviderKind::Codex, ProviderKind::Agy] {
+            let mut entry = base_entry.clone();
+            entry.kind = kind;
+            let (argv, _) = build_isolated_cli_argv(&entry, &write_req, scratch.path()).unwrap();
+            let add_dir_count = argv.iter().filter(|a| a.as_str() == "--add-dir").count();
+            assert_eq!(add_dir_count, 2, "expected 2 --add-dir flags for {kind:?}: {argv:?}");
+        }
     }
 }

@@ -286,6 +286,7 @@ pub fn run_blind_review_for_family(
         model_override: None,
         effort_override: None,
         timeout_secs,
+        extra_dirs: Vec::new(),
     };
     let res = run_provider(reviewer_name, reviewer_entry, &req, repo_path)?;
     let verdict = if res.signal == "success" {

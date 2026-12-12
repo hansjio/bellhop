@@ -316,6 +316,47 @@ fn first_non_empty_line(text: &str) -> String {
         .to_string()
 }
 
+/// Detect sandbox/environment blocks in worker output so the lead never misreads
+/// an exit-0 report as "tests passed" or "git succeeded".
+pub fn detect_sandbox_block_warnings(stdout: &str, stderr: &str) -> Vec<String> {
+    let combined = format!("{stdout}\n{stderr}");
+    let lower = combined.to_ascii_lowercase();
+    let mut warnings = Vec::new();
+
+    let git_blocked = lower.contains("gitfile does not point to a valid repository")
+        || lower.contains("not a git repository")
+        || ((lower.contains("git merge") || lower.contains("git commit") || lower.contains("git add"))
+            && (lower.contains("denied")
+                || lower.contains("refused")
+                || lower.contains("blocked")
+                || lower.contains("operation not permitted")));
+    if git_blocked {
+        warnings.push(
+            "Worker reported a Git sandbox block in this worktree (check `git status` / commit manually or verify `--add-dir` git common-dir access)."
+                .to_string(),
+        );
+    }
+
+    let test_or_tool_blocked = lower.contains("could not run tests")
+        || lower.contains("unable to run tests")
+        || lower.contains("'npm' is not recognized")
+        || lower.contains("npm: command not found")
+        || lower.contains("cannot find module")
+        || ((lower.contains("permission denied") || lower.contains("operation not permitted"))
+            && (lower.contains("pytest")
+                || lower.contains("venv")
+                || lower.contains("npm")
+                || lower.contains("python")));
+    if test_or_tool_blocked {
+        warnings.push(
+            "Worker could not run tests or its interpreter/npm was blocked in the sandbox — do NOT treat exit 0 as tests passing; run `bellhop-ai verify`."
+                .to_string(),
+        );
+    }
+
+    warnings
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -424,5 +465,25 @@ mod tests {
             ),
             WorkerSignal::ExecutionError { .. }
         ));
+    }
+
+    #[test]
+    fn detects_sandbox_block_warnings_without_false_positives() {
+        let git_warn = detect_sandbox_block_warnings(
+            "fatal: gitfile does not point to a valid repository",
+            "",
+        );
+        assert_eq!(git_warn.len(), 1);
+        assert!(git_warn[0].contains("Git sandbox block"));
+
+        let test_warn = detect_sandbox_block_warnings(
+            "Summary: implemented fix, but could not run tests; 'npm' is not recognized.",
+            "",
+        );
+        assert_eq!(test_warn.len(), 1);
+        assert!(test_warn[0].contains("do NOT treat exit 0 as tests passing"));
+
+        let clean = detect_sandbox_block_warnings("All 12 tests passed.", "");
+        assert!(clean.is_empty());
     }
 }

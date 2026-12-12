@@ -12,8 +12,9 @@ use tempfile::TempDir;
 
 use crate::firewall::{
     BillingAudit, WorkerSignal, build_allowlist_worker_env, classify_worker_outcome,
-    validate_billing_policy,
+    detect_sandbox_block_warnings, validate_billing_policy,
 };
+use crate::git::GitRunner;
 use crate::global_config::{
     AuthRoute, BillingMode, GlobalConfig, OveragePolicy, ProviderEntry, ProviderKind, WorkerScope,
 };
@@ -28,6 +29,9 @@ pub struct ProviderRequest {
     pub model_override: Option<String>,
     pub effort_override: Option<String>,
     pub timeout_secs: u64,
+    /// Extra directories (e.g. git common-dir, external venv root, `node_modules`)
+    /// granted to sandboxed `WorktreeWrite` workers via `--add-dir`.
+    pub extra_dirs: Vec<PathBuf>,
 }
 
 /// Canonical model family (`"anthropic"`, `"openai"`, `"google"`, or `"local"`).
@@ -75,6 +79,8 @@ pub struct ProviderResult {
     pub signal: String,
     pub output: String,
     pub stderr: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sandbox_warnings: Vec<String>,
 }
 
 /// Execute `req` against `entry` inside `workdir`, enforcing scope, billing firewall,
@@ -107,6 +113,19 @@ pub fn run_provider(
         return local_http::run_openai_compatible(name, entry, req, &audit);
     }
 
+    if req.scope == WorkerScope::WorktreeWrite
+        && !allowlist_env.iter().any(|(k, _)| k == "NODE_PATH")
+        && let Some(node_modules) = req
+            .extra_dirs
+            .iter()
+            .find(|p| p.file_name().and_then(|n| n.to_str()) == Some("node_modules"))
+    {
+        allowlist_env.push((
+            "NODE_PATH".to_string(),
+            node_modules.to_string_lossy().into_owned(),
+        ));
+    }
+
     let scratch = TempDir::new()?;
     if entry.kind == ProviderKind::Codex {
         let codex_home = cli_adapters::prepare_ephemeral_codex_home(entry, req, scratch.path())?;
@@ -126,6 +145,7 @@ pub fn run_provider(
     )?;
 
     let signal = classify_worker_outcome(entry.kind, out.exit_code, &out.stdout, &out.stderr);
+    let sandbox_warnings = detect_sandbox_block_warnings(&out.stdout, &out.stderr);
     let signal_label = match &signal {
         WorkerSignal::Success => "success".to_string(),
         WorkerSignal::ServerOverloaded { detail } => format!("server_overloaded: {detail}"),
@@ -161,7 +181,98 @@ pub fn run_provider(
         signal: signal_label,
         output: out.stdout,
         stderr: out.stderr,
+        sandbox_warnings,
     })
+}
+
+/// Collect external directories needed by a sandboxed `WorktreeWrite` worker:
+/// 1. Git common directory (`git rev-parse --git-common-dir`), so `git status`/`commit` work.
+/// 2. External Python venv / interpreter directory named in `test_command`.
+/// 3. Main-repo `node_modules` directory when Node/npm tooling is present.
+///
+/// Strictly excludes `workdir` and `repo_root` itself.
+pub fn collect_worktree_extra_dirs(
+    repo_root: &Path,
+    workdir: &Path,
+    test_command: &str,
+) -> Vec<PathBuf> {
+    let canon_repo = dunce::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
+    let canon_work = dunce::canonicalize(workdir).unwrap_or_else(|_| workdir.to_path_buf());
+    let mut dirs = Vec::new();
+    let mut push_unique = |candidate: PathBuf| {
+        let canon = dunce::canonicalize(&candidate).unwrap_or(candidate);
+        if !canon.is_dir() || canon == canon_work || canon == canon_repo {
+            return;
+        }
+        if !dirs.contains(&canon) {
+            dirs.push(canon);
+        }
+    };
+
+    if let Ok(git) = GitRunner::new(&canon_work)
+        && let Ok(common_raw) = git.run_checked(&["rev-parse", "--git-common-dir"])
+    {
+        let raw = PathBuf::from(common_raw.trim());
+        let resolved = if raw.is_absolute() {
+            raw
+        } else {
+            canon_work.join(raw)
+        };
+        push_unique(resolved);
+    }
+
+    if let Some(first_tok) = first_command_token(test_command) {
+        let exe_path = PathBuf::from(&first_tok);
+        let resolved = if exe_path.is_absolute() {
+            exe_path
+        } else if first_tok.contains('/') || first_tok.contains('\\') {
+            canon_repo.join(exe_path)
+        } else {
+            PathBuf::new()
+        };
+        if resolved.exists()
+            && !resolved.starts_with(&canon_work)
+            && let Some(parent) = resolved.parent()
+        {
+            let is_bin_dir = parent
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("Scripts") || n == "bin");
+            let grant_dir = if is_bin_dir {
+                parent.parent().unwrap_or(parent)
+            } else {
+                parent
+            };
+            push_unique(grant_dir.to_path_buf());
+        }
+    }
+
+    let lower_cmd = test_command.to_ascii_lowercase();
+    let uses_node = canon_repo.join("package.json").is_file()
+        || lower_cmd.contains("npm")
+        || lower_cmd.contains("npx")
+        || lower_cmd.contains("pnpm")
+        || lower_cmd.contains("yarn")
+        || lower_cmd.contains("node");
+    let node_modules = canon_repo.join("node_modules");
+    if uses_node && node_modules.is_dir() && !node_modules.starts_with(&canon_work) {
+        push_unique(node_modules);
+    }
+
+    dirs
+}
+
+fn first_command_token(cmd: &str) -> Option<String> {
+    let trimmed = cmd.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(quote) = trimmed.chars().next().filter(|&c| c == '"' || c == '\'') {
+        let rest = &trimmed[quote.len_utf8()..];
+        let end = rest.find(quote)?;
+        return Some(rest[..end].to_string());
+    }
+    trimmed.split_whitespace().next().map(str::to_string)
 }
 
 fn resolved_label(val: &str) -> String {
@@ -296,4 +407,57 @@ pub fn setup_global_config(
         cfg.save(Some(&path))?;
     }
     Ok((path, cfg, detected_names))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn collect_worktree_extra_dirs_includes_git_common_venv_and_node_modules() {
+        let repo_dir = TempDir::new().unwrap();
+        let wt_parent = TempDir::new().unwrap();
+        let wt_dir = wt_parent.path().join("wt1");
+
+        let init = std::process::Command::new("git")
+            .args(["init", "-b", "main"])
+            .current_dir(repo_dir.path())
+            .output()
+            .unwrap();
+        assert!(init.status.success());
+
+        let git = GitRunner::new(repo_dir.path()).unwrap();
+        git.run_checked(&["config", "user.name", "ExtraDir Test"]).unwrap();
+        git.run_checked(&["config", "user.email", "extradev.invalid"]).unwrap();
+        std::fs::write(repo_dir.path().join("package.json"), "{}").unwrap();
+        std::fs::create_dir_all(repo_dir.path().join("node_modules")).unwrap();
+        std::fs::create_dir_all(repo_dir.path().join(".venv/Scripts")).unwrap();
+        std::fs::write(repo_dir.path().join(".venv/Scripts/python.exe"), "").unwrap();
+        std::fs::write(repo_dir.path().join("README.md"), "hi\n").unwrap();
+        git.run_checked(&["add", "README.md", "package.json"]).unwrap();
+        git.run_checked(&["commit", "-m", "init"]).unwrap();
+        git.run_checked(&[
+            "worktree",
+            "add",
+            "-b",
+            "bellhop/t1",
+            wt_dir.to_str().unwrap(),
+            "HEAD",
+        ])
+        .unwrap();
+
+        let extra = collect_worktree_extra_dirs(
+            repo_dir.path(),
+            &wt_dir,
+            ".venv/Scripts/python.exe -m pytest",
+        );
+        let canon_repo = dunce::canonicalize(repo_dir.path()).unwrap();
+        let canon_wt = dunce::canonicalize(&wt_dir).unwrap();
+        assert!(!extra.contains(&canon_repo));
+        assert!(!extra.contains(&canon_wt));
+        assert!(extra.contains(&canon_repo.join(".git")));
+        assert!(extra.contains(&canon_repo.join(".venv")));
+        assert!(extra.contains(&canon_repo.join("node_modules")));
+    }
 }

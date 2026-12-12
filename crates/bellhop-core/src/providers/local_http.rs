@@ -138,6 +138,7 @@ pub fn run_openai_compatible(
         signal: "success".to_string(),
         output: content,
         stderr: String::new(),
+        sandbox_warnings: Vec::new(),
     })
 }
 
@@ -223,6 +224,7 @@ mod tests {
             model_override: None,
             effort_override: None,
             timeout_secs: 5,
+            extra_dirs: Vec::new(),
         };
         let audit = BillingAudit {
             auth_route: AuthRoute::Local,
