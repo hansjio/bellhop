@@ -1,11 +1,14 @@
 //! Repository initialization (`bellhop-ai init`).
 
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
 use crate::config::{
-    ProjectConfig, RepoInstructions, discover_repo_instructions, infer_test_command,
+    ProjectConfig, RepoInstructions, SCHEMA_VERSION, discover_repo_instructions,
+    infer_test_command,
 };
 use crate::git::GitRunner;
 use crate::{BellhopError, Result};
@@ -82,16 +85,29 @@ pub fn init_repo_with_options(
         });
     }
 
-    let cfg = ProjectConfig {
-        test_command: inferred.clone(),
-        ..ProjectConfig::default()
-    };
+#[derive(Serialize)]
+struct StealthLocalConfig {
+    schema_version: u32,
+    test_command: String,
+}
+
     if stealth {
         if let Some(parent) = cfg_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(&cfg_path, cfg.to_toml_string()?)?;
+        let local_cfg = StealthLocalConfig {
+            schema_version: SCHEMA_VERSION,
+            test_command: inferred.clone(),
+        };
+        let toml_text = toml::to_string_pretty(&local_cfg).map_err(|e| {
+            BellhopError::Config(format!("Failed to serialize .bellhop/local.toml: {e}"))
+        })?;
+        std::fs::write(&cfg_path, toml_text)?;
     } else {
+        let cfg = ProjectConfig {
+            test_command: inferred.clone(),
+            ..ProjectConfig::default()
+        };
         cfg.save_to_repo(&root)?;
     }
 
@@ -113,6 +129,9 @@ fn ensure_bellhop_git_exclude(root: &Path) -> Result<bool> {
     let Ok(git) = GitRunner::discover(root) else {
         return Ok(false);
     };
+    if is_bellhop_dir_ignored(root) {
+        return Ok(false);
+    }
     let rel_or_abs = git.run_checked(&["rev-parse", "--git-path", "info/exclude"])?;
     let raw = PathBuf::from(rel_or_abs.trim());
     let exclude_path = if raw.is_absolute() {
@@ -123,32 +142,35 @@ fn ensure_bellhop_git_exclude(root: &Path) -> Result<bool> {
     if let Some(parent) = exclude_path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let existing = std::fs::read_to_string(&exclude_path).unwrap_or_default();
-    if existing.lines().any(|line| {
-        matches!(
-            line.trim(),
-            ".bellhop" | ".bellhop/" | "/.bellhop" | "/.bellhop/" | ".bellhop/*" | ".bellhop/**"
-        )
-    }) {
-        return Ok(false);
-    }
+    let existing = match std::fs::read(&exclude_path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e.into()),
+    };
 
-    let mut lines: Vec<String> = existing.lines().map(str::to_string).collect();
-    if !lines.iter().any(|l| l.trim() == "# Bellhop stealth local files") {
-        lines.push("# Bellhop stealth local files".to_string());
+    let mut append_buf = Vec::new();
+    if !existing.is_empty() && !existing.ends_with(b"\n") {
+        append_buf.push(b'\n');
     }
-    lines.push(".bellhop/".to_string());
-    let mut rendered = lines.join("\n");
-    rendered.push('\n');
-    std::fs::write(&exclude_path, rendered)?;
-    Ok(true)
+    append_buf.extend_from_slice(b"# Bellhop stealth local files\n.bellhop/\n");
+
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&exclude_path)?;
+    file.write_all(&append_buf)?;
+    Ok(is_bellhop_dir_ignored(root))
 }
 
 fn is_bellhop_dir_ignored(root: &Path) -> bool {
     if let Ok(git) = GitRunner::discover(root) {
-        return git
+        let local_ignored = git
+            .run_raw(&["check-ignore", "-q", ".bellhop/local.toml"])
+            .is_ok_and(|out| out.status_code == 0);
+        let handoff_ignored = git
             .run_raw(&["check-ignore", "-q", ".bellhop/HANDOFF.md"])
             .is_ok_and(|out| out.status_code == 0);
+        return local_ignored && handoff_ignored;
     }
 
     let Ok(gitignore) = std::fs::read_to_string(root.join(".gitignore")) else {
@@ -246,5 +268,45 @@ mod tests {
         let second = init_repo_with_options(dir.path(), Some("cargo test"), false, true).unwrap();
         assert!(!second.created);
         assert!(second.kept_existing);
+    }
+
+    #[test]
+    fn init_stealth_preserves_tracked_stop_hook_mode_and_raw_exclude_bytes() {
+        use crate::config::StopHookMode;
+
+        let dir = TempDir::new().unwrap();
+        let git_init = std::process::Command::new("git")
+            .args(["init", "-b", "main"])
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert!(git_init.status.success());
+
+        // Tracked .bellhop.toml with stop_hook_mode = "full"
+        std::fs::write(
+            dir.path().join(".bellhop.toml"),
+            "schema_version = 1\ntest_command = \"cargo test\"\nstop_hook_mode = \"full\"\n",
+        )
+        .unwrap();
+
+        // Pre-populate .git/info/exclude with non-UTF-8 bytes + an earlier negation
+        let exclude_path = dir.path().join(".git").join("info").join("exclude");
+        std::fs::create_dir_all(exclude_path.parent().unwrap()).unwrap();
+        let mut initial_bytes = vec![b'#', b' ', 0xff, 0xfe, b'\n'];
+        initial_bytes.extend_from_slice(b".bellhop/\n!.bellhop/\n");
+        std::fs::write(&exclude_path, &initial_bytes).unwrap();
+
+        let rep = init_repo_with_options(dir.path(), Some("cargo test"), false, true).unwrap();
+        assert!(rep.created);
+        assert!(rep.excluded_via_git_info);
+        assert!(rep.bellhop_dir_ignored);
+
+        // Non-UTF-8 prefix bytes must be preserved verbatim.
+        let updated_bytes = std::fs::read(&exclude_path).unwrap();
+        assert!(updated_bytes.starts_with(&initial_bytes));
+
+        // Tracked stop_hook_mode = "full" must NOT be overwritten by local.toml.
+        let loaded = ProjectConfig::load_from_repo(dir.path()).unwrap();
+        assert_eq!(loaded.config.stop_hook_mode, StopHookMode::Full);
     }
 }

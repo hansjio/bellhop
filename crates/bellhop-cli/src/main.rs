@@ -801,8 +801,16 @@ fn cmd_init(
             if report.excluded_via_git_info {
                 anstream::println!("  excluded `.bellhop/` via `.git/info/exclude`.");
             }
+            let approve_cmd = if repo == std::path::Path::new(".") {
+                "bellhop-ai trust approve --from-config".to_string()
+            } else {
+                format!(
+                    "bellhop-ai trust approve --from-config --repo \"{}\"",
+                    repo.display()
+                )
+            };
             anstream::println!(
-                "  next: run `bellhop-ai trust approve --from-config` and optionally `bellhop-ai install-hooks --harness <claude|codex|agy> --scope user`."
+                "  next: run `{approve_cmd}` and optionally `bellhop-ai install-hooks --harness <claude|codex|agy> --scope user`."
             );
         }
         if !report.inferred_test_command.is_empty() {
