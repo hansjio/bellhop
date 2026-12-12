@@ -16,7 +16,7 @@ use bellhop_core::doctor::{run_doctor, run_selftest};
 use bellhop_core::git::GitRunner;
 use bellhop_core::global_config::GlobalConfig;
 use bellhop_core::handoff::{check_claims, generate_handoff, write_work_log_digest};
-use bellhop_core::init::init_repo;
+use bellhop_core::init::init_repo_with_options;
 use bellhop_core::preflight::{PreflightStage, run_preflight};
 use bellhop_core::scoreboard::{HistoryEvent, HistoryEventKind, append_history_event};
 use bellhop_core::trust::ApprovalStore;
@@ -54,9 +54,12 @@ enum Commands {
         /// Command Bellhop should run to test your project (auto-detected if omitted).
         #[arg(long)]
         test_command: Option<String>,
-        /// Overwrite an existing `.bellhop.toml` file.
+        /// Overwrite an existing `.bellhop.toml` (or `.bellhop/local.toml` in `--stealth` mode).
         #[arg(long)]
         force: bool,
+        /// Zero-footprint mode for OSS/team repos: write `.bellhop/local.toml` and hide `.bellhop/` via `.git/info/exclude` without touching tracked files.
+        #[arg(long)]
+        stealth: bool,
         /// Print machine-readable JSON instead of plain text.
         #[arg(long)]
         json: bool,
@@ -491,8 +494,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
             repo,
             test_command,
             force,
+            stealth,
             json,
-        } => cmd_init(repo, test_command, force, json),
+        } => cmd_init(repo, test_command, force, stealth, json),
         Commands::Trust { action } => run_trust(action),
         Commands::Verify(args) => {
             let VerifyArgs {
@@ -777,9 +781,10 @@ fn cmd_init(
     repo: PathBuf,
     test_command: Option<String>,
     force: bool,
+    stealth: bool,
     json: bool,
 ) -> Result<ExitCode> {
-    let report = init_repo(&repo, test_command.as_deref(), force)?;
+    let report = init_repo_with_options(&repo, test_command.as_deref(), force, stealth)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&report).unwrap());
     } else if report.kept_existing {
@@ -789,6 +794,25 @@ fn cmd_init(
         );
     } else {
         anstream::println!("Initialized {}", report.config_path.display());
+        if report.stealth {
+            anstream::println!(
+                "  stealth mode: zero tracked files touched (.bellhop/local.toml)."
+            );
+            if report.excluded_via_git_info {
+                anstream::println!("  excluded `.bellhop/` via `.git/info/exclude`.");
+            }
+            let approve_cmd = if repo == std::path::Path::new(".") {
+                "bellhop-ai trust approve --from-config".to_string()
+            } else {
+                format!(
+                    "bellhop-ai trust approve --from-config --repo \"{}\"",
+                    repo.display()
+                )
+            };
+            anstream::println!(
+                "  next: run `{approve_cmd}` and optionally `bellhop-ai install-hooks --harness <claude|codex|agy> --scope user`."
+            );
+        }
         if !report.inferred_test_command.is_empty() {
             anstream::println!("  test_command: {}", report.inferred_test_command);
             if report.inferred_test_command.contains(".venv/")
