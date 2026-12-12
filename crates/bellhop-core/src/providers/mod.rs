@@ -114,16 +114,18 @@ pub fn run_provider(
     }
 
     if req.scope == WorkerScope::WorktreeWrite
-        && !allowlist_env.iter().any(|(k, _)| k == "NODE_PATH")
         && let Some(node_modules) = req
             .extra_dirs
             .iter()
             .find(|p| p.file_name().and_then(|n| n.to_str()) == Some("node_modules"))
     {
-        allowlist_env.push((
-            "NODE_PATH".to_string(),
-            node_modules.to_string_lossy().into_owned(),
-        ));
+        if !allowlist_env.iter().any(|(k, _)| k == "NODE_PATH") {
+            allowlist_env.push((
+                "NODE_PATH".to_string(),
+                node_modules.to_string_lossy().into_owned(),
+            ));
+        }
+        append_node_bin_to_path(&mut allowlist_env, workdir, node_modules);
     }
 
     let scratch = TempDir::new()?;
@@ -201,7 +203,7 @@ pub fn collect_worktree_extra_dirs(
     let mut dirs = Vec::new();
     let mut push_unique = |candidate: PathBuf| {
         let canon = dunce::canonicalize(&candidate).unwrap_or(candidate);
-        if !canon.is_dir() || canon == canon_work || canon == canon_repo {
+        if !canon.is_dir() || canon.parent().is_none() || canon == canon_work || canon == canon_repo {
             return;
         }
         if !dirs.contains(&canon) {
@@ -230,9 +232,10 @@ pub fn collect_worktree_extra_dirs(
         } else {
             PathBuf::new()
         };
-        if resolved.exists()
-            && !resolved.starts_with(&canon_work)
-            && let Some(parent) = resolved.parent()
+        let canon_resolved = dunce::canonicalize(&resolved).unwrap_or(resolved);
+        if canon_resolved.exists()
+            && !canon_resolved.starts_with(&canon_work)
+            && let Some(parent) = canon_resolved.parent()
         {
             let is_bin_dir = parent
                 .file_name()
@@ -243,7 +246,14 @@ pub fn collect_worktree_extra_dirs(
             } else {
                 parent
             };
-            push_unique(grant_dir.to_path_buf());
+            let canon_grant =
+                dunce::canonicalize(grant_dir).unwrap_or_else(|_| grant_dir.to_path_buf());
+            if canon_grant.parent().is_some()
+                && (canon_grant.starts_with(&canon_repo)
+                    || canon_grant.join("pyvenv.cfg").is_file())
+            {
+                push_unique(canon_grant);
+            }
         }
     }
 
@@ -260,6 +270,39 @@ pub fn collect_worktree_extra_dirs(
     }
 
     dirs
+}
+
+fn append_node_bin_to_path(
+    allowlist_env: &mut Vec<(String, String)>,
+    workdir: &Path,
+    node_modules: &Path,
+) {
+    let ext_bin = node_modules.join(".bin");
+    if !ext_bin.is_dir() {
+        return;
+    }
+    let local_bin = workdir.join("node_modules").join(".bin");
+    let existing_idx = allowlist_env
+        .iter()
+        .position(|(k, _)| k.eq_ignore_ascii_case("PATH"));
+    let mut paths: Vec<PathBuf> = existing_idx
+        .map(|idx| std::env::split_paths(&allowlist_env[idx].1).collect())
+        .unwrap_or_default();
+
+    if local_bin.is_dir() && !paths.contains(&local_bin) {
+        paths.insert(0, local_bin);
+    }
+    if !paths.contains(&ext_bin) {
+        paths.push(ext_bin);
+    }
+    if let Ok(joined) = std::env::join_paths(paths) {
+        let joined_str = joined.to_string_lossy().into_owned();
+        if let Some(idx) = existing_idx {
+            allowlist_env[idx].1 = joined_str;
+        } else {
+            allowlist_env.push(("PATH".to_string(), joined_str));
+        }
+    }
 }
 
 fn first_command_token(cmd: &str) -> Option<String> {
@@ -459,5 +502,41 @@ mod tests {
         assert!(extra.contains(&canon_repo.join(".git")));
         assert!(extra.contains(&canon_repo.join(".venv")));
         assert!(extra.contains(&canon_repo.join("node_modules")));
+
+        // External system binary without pyvenv.cfg must never be granted (e.g. /bin/sh -> /)
+        let sys_dir = TempDir::new().unwrap();
+        let sys_bin = sys_dir.path().join("bin");
+        std::fs::create_dir_all(&sys_bin).unwrap();
+        let fake_sh = sys_bin.join("sh");
+        std::fs::write(&fake_sh, "").unwrap();
+        let sys_cmd = format!("\"{}\" -c true", fake_sh.display());
+        let sys_extra = collect_worktree_extra_dirs(repo_dir.path(), &wt_dir, &sys_cmd);
+        let canon_sys = dunce::canonicalize(sys_dir.path()).unwrap();
+        assert!(!sys_extra.contains(&canon_sys));
+
+        // External venv with pyvenv.cfg IS granted
+        std::fs::write(sys_dir.path().join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+        let venv_extra = collect_worktree_extra_dirs(repo_dir.path(), &wt_dir, &sys_cmd);
+        assert!(venv_extra.contains(&canon_sys));
+    }
+
+    #[test]
+    fn append_node_bin_to_path_prefers_worktree_local_bin_over_external() {
+        let wt = TempDir::new().unwrap();
+        let repo = TempDir::new().unwrap();
+        let local_bin = wt.path().join("node_modules").join(".bin");
+        let ext_modules = repo.path().join("node_modules");
+        let ext_bin = ext_modules.join(".bin");
+        std::fs::create_dir_all(&local_bin).unwrap();
+        std::fs::create_dir_all(&ext_bin).unwrap();
+
+        let mut env = vec![("PATH".to_string(), "/usr/bin".to_string())];
+        append_node_bin_to_path(&mut env, wt.path(), &ext_modules);
+
+        let path_val = env.iter().find(|(k, _)| k == "PATH").unwrap().1.clone();
+        let parts: Vec<PathBuf> = std::env::split_paths(&path_val).collect();
+        let local_pos = parts.iter().position(|p| p == &local_bin).unwrap();
+        let ext_pos = parts.iter().position(|p| p == &ext_bin).unwrap();
+        assert!(local_pos < ext_pos, "local .bin should precede external .bin: {parts:?}");
     }
 }

@@ -173,7 +173,7 @@ pub fn build_isolated_cli_argv(
             }
             if req.scope == WorkerScope::WorktreeWrite {
                 for dir in &req.extra_dirs {
-                    argv.push("--add-dir".into());
+                    argv.push("--include-directories".into());
                     argv.push(dir.to_string_lossy().into_owned());
                 }
             }
@@ -532,17 +532,35 @@ print(json.dumps({
         };
         let (read_argv, _) = build_isolated_cli_argv(&base_entry, &read_req, scratch.path()).unwrap();
         assert!(!read_argv.iter().any(|a| a == "--add-dir"));
+        let mut gemini_read = base_entry.clone();
+        gemini_read.kind = ProviderKind::Gemini;
+        let (gemini_read_argv, _) =
+            build_isolated_cli_argv(&gemini_read, &read_req, scratch.path()).unwrap();
+        assert!(!gemini_read_argv.iter().any(|a| a == "--include-directories" || a == "--add-dir"));
 
         let write_req = ProviderRequest {
             scope: WorkerScope::WorktreeWrite,
             ..read_req
         };
-        for kind in [ProviderKind::Claude, ProviderKind::Codex, ProviderKind::Agy] {
+        for kind in [
+            ProviderKind::Claude,
+            ProviderKind::Codex,
+            ProviderKind::Agy,
+            ProviderKind::Gemini,
+        ] {
             let mut entry = base_entry.clone();
             entry.kind = kind;
             let (argv, _) = build_isolated_cli_argv(&entry, &write_req, scratch.path()).unwrap();
-            let add_dir_count = argv.iter().filter(|a| a.as_str() == "--add-dir").count();
-            assert_eq!(add_dir_count, 2, "expected 2 --add-dir flags for {kind:?}: {argv:?}");
+            let expected_flag = if kind == ProviderKind::Gemini {
+                "--include-directories"
+            } else {
+                "--add-dir"
+            };
+            let dir_flag_count = argv.iter().filter(|a| a.as_str() == expected_flag).count();
+            assert_eq!(
+                dir_flag_count, 2,
+                "expected 2 {expected_flag} flags for {kind:?}: {argv:?}"
+            );
         }
     }
 }

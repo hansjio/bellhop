@@ -325,6 +325,13 @@ pub fn detect_sandbox_block_warnings(stdout: &str, stderr: &str) -> Vec<String> 
 
     let git_blocked = lower.contains("gitfile does not point to a valid repository")
         || lower.contains("not a git repository")
+        || (lower.contains("fatal:")
+            && (lower.contains(".git/")
+                || lower.contains(".git\\")
+                || lower.contains("index.lock"))
+            && (lower.contains("permission denied")
+                || lower.contains("operation not permitted")
+                || lower.contains("unable to create")))
         || ((lower.contains("git merge") || lower.contains("git commit") || lower.contains("git add"))
             && (lower.contains("denied")
                 || lower.contains("refused")
@@ -341,7 +348,7 @@ pub fn detect_sandbox_block_warnings(stdout: &str, stderr: &str) -> Vec<String> 
         || lower.contains("unable to run tests")
         || lower.contains("'npm' is not recognized")
         || lower.contains("npm: command not found")
-        || lower.contains("cannot find module")
+        || has_unresolved_module_error(&lower)
         || ((lower.contains("permission denied") || lower.contains("operation not permitted"))
             && (lower.contains("pytest")
                 || lower.contains("venv")
@@ -355,6 +362,16 @@ pub fn detect_sandbox_block_warnings(stdout: &str, stderr: &str) -> Vec<String> 
     }
 
     warnings
+}
+
+fn has_unresolved_module_error(lower: &str) -> bool {
+    lower.contains("err_module_not_found")
+        || lower.contains("modulenotfounderror")
+        || lower.contains("code: 'module_not_found'")
+        || lower.lines().map(str::trim).any(|line| {
+            line.starts_with("error: cannot find module")
+                || line.starts_with("cannot find module")
+        })
 }
 
 #[cfg(test)]
@@ -485,5 +502,25 @@ mod tests {
 
         let clean = detect_sandbox_block_warnings("All 12 tests passed.", "");
         assert!(clean.is_empty());
+
+        let git_lock = detect_sandbox_block_warnings(
+            "fatal: Unable to create '/repo/.git/index.lock': Permission denied",
+            "",
+        );
+        assert_eq!(git_lock.len(), 1);
+        assert!(git_lock[0].contains("Git sandbox block"));
+
+        let module_err = detect_sandbox_block_warnings(
+            "Error: Cannot find module 'vitest'\n  code: 'MODULE_NOT_FOUND'",
+            "",
+        );
+        assert_eq!(module_err.len(), 1);
+        assert!(module_err[0].contains("do NOT treat exit 0 as tests passing"));
+
+        let resolved_prose = detect_sandbox_block_warnings(
+            "Fixed 'Cannot find module' by correcting the import. All 12 tests passed.",
+            "",
+        );
+        assert!(resolved_prose.is_empty());
     }
 }
