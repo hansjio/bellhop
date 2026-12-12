@@ -176,3 +176,7 @@
   - `README.md`
   - `tests/test_kit.py`
 - **Removed:** The installer and all files in the queue, discovery and templates directories (22 files total).
+
+## v0.3.1 Patch Release: Stealth Init, Worktree Sandbox Access, & Prebuilt Binaries (`verified_at: bb95539`)
+- **Summary:** Added `init --stealth` zero-footprint onboarding (`#53`), granted `worktree-write` sandbox access to git common-dir, venvs, and `node_modules/.bin` with blocked-tool warnings (`#54`), added the 3-OS prebuilt-binary release workflow with `SHA256SUMS.txt` (`#41`), retired the legacy v0 PowerShell kit (`#48`), and bumped the workspace version from `0.3.0` to `0.3.1`.
+- **Verification:** `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo check --workspace --locked`, and `bellhop-ai check-claims` queued for `chore/release-v0.3.1` PR.
