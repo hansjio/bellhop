@@ -1,5 +1,10 @@
 # Bellhop
 
+[![CI](https://github.com/hansjio/bellhop/actions/workflows/ci.yml/badge.svg)](https://github.com/hansjio/bellhop/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/hansjio/bellhop)](https://github.com/hansjio/bellhop/releases)
+[![License: MIT](https://img.shields.io/github/license/hansjio/bellhop)](LICENSE)
+[![GitHub stars](https://img.shields.io/github/stars/hansjio/bellhop?style=flat)](https://github.com/hansjio/bellhop/stargazers)
+
 **A fast, zero-token safety check for code written by AI.** It runs on your machine or in CI, in milliseconds, and catches the tricks AI tools use to fake a passing build: edited test settings, tests that quit with "success", skipped checks, and more. Free, open source (MIT), pure Rust.
 
 ## Try it in 10 seconds
@@ -31,7 +36,7 @@ The first time in a repo, run `bellhop-ai init` and then `bellhop-ai trust appro
 - run: bellhop-ai verify --ci
 ```
 
-In `--ci` mode Bellhop compares against the pull request's target branch automatically and reads its settings from that branch, so a PR can't quietly change the rules. It still **runs your test command on the PR's code**, so for untrusted pull requests use an isolated runner with no secrets. Prebuilt downloads (no Rust needed) are planned for a later release.
+In `--ci` mode Bellhop compares against the pull request's target branch automatically and reads its settings from that branch, so a PR can't quietly change the rules. It still **runs your test command on the PR's code**, so for untrusted pull requests use an isolated runner with no secrets. Prebuilt binaries (`SHA256SUMS.txt` + `.tar.gz`/`.zip`) are built automatically for upcoming tagged releases via `.github/workflows/release.yml`.
 
 ## Does it cry wolf?
 
