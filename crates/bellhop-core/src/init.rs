@@ -65,9 +65,26 @@ pub fn init_repo_with_options(
     } else {
         root.join(".bellhop.toml")
     };
+    let tracked_test_command = if stealth && test_command_override.is_none() {
+        let tracked_path = root.join(".bellhop.toml");
+        if tracked_path.is_file() {
+            std::fs::read_to_string(&tracked_path)
+                .ok()
+                .and_then(|raw| toml::from_str::<ProjectConfig>(&raw).ok())
+                .map(|cfg| cfg.test_command.trim().to_string())
+                .filter(|cmd| !cmd.is_empty())
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     let inferred = match test_command_override {
         Some(cmd) => cmd.trim().to_string(),
-        None => infer_test_command(&root),
+        None => tracked_test_command
+            .clone()
+            .unwrap_or_else(|| infer_test_command(&root)),
     };
 
     if cfg_path.is_file() && !force {
@@ -88,16 +105,23 @@ pub fn init_repo_with_options(
 #[derive(Serialize)]
 struct StealthLocalConfig {
     schema_version: u32,
-    test_command: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    test_command: Option<String>,
 }
 
     if stealth {
         if let Some(parent) = cfg_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        let local_test_command = if test_command_override.is_none() && tracked_test_command.is_some()
+        {
+            None
+        } else {
+            Some(inferred.clone())
+        };
         let local_cfg = StealthLocalConfig {
             schema_version: SCHEMA_VERSION,
-            test_command: inferred.clone(),
+            test_command: local_test_command,
         };
         let toml_text = toml::to_string_pretty(&local_cfg).map_err(|e| {
             BellhopError::Config(format!("Failed to serialize .bellhop/local.toml: {e}"))
@@ -308,5 +332,45 @@ mod tests {
         // Tracked stop_hook_mode = "full" must NOT be overwritten by local.toml.
         let loaded = ProjectConfig::load_from_repo(dir.path()).unwrap();
         assert_eq!(loaded.config.stop_hook_mode, StopHookMode::Full);
+    }
+
+    #[test]
+    fn init_stealth_preserves_tracked_test_command_when_no_override_given() {
+        let dir = TempDir::new().unwrap();
+        let git_init = std::process::Command::new("git")
+            .args(["init", "-b", "main"])
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert!(git_init.status.success());
+
+        // Cargo.toml would otherwise infer "cargo test"
+        std::fs::write(
+            dir.path().join("Cargo.toml"),
+            "[package]\nname = \"sample\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join(".bellhop.toml"),
+            "schema_version = 1\ntest_command = \"cargo test --workspace --all-features\"\n",
+        )
+        .unwrap();
+
+        let rep = init_repo_with_options(dir.path(), None, false, true).unwrap();
+        assert!(rep.created);
+        assert_eq!(
+            rep.inferred_test_command,
+            "cargo test --workspace --all-features"
+        );
+
+        let local_raw =
+            std::fs::read_to_string(dir.path().join(".bellhop").join("local.toml")).unwrap();
+        assert!(!local_raw.contains("test_command"));
+
+        let loaded = ProjectConfig::load_from_repo(dir.path()).unwrap();
+        assert_eq!(
+            loaded.config.test_command,
+            "cargo test --workspace --all-features"
+        );
     }
 }
