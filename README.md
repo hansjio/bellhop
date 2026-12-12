@@ -10,7 +10,7 @@
 ## Try it in 10 seconds
 
 ```powershell
-cargo install --locked --git https://github.com/hansjio/bellhop --tag v0.3.0 bellhop-cli
+cargo install --locked --git https://github.com/hansjio/bellhop --tag v0.3.1 bellhop-cli
 bellhop-ai selftest     # proves it works on your machine
 bellhop-ai verify --base <commit-before-the-AI-work>   # checks everything committed since that commit
 bellhop-ai verify --allow-dirty                          # lets the run proceed with uncommitted files; they're included in the file checks, but diff advisories (e.g. added skips) only see committed changes
@@ -32,11 +32,11 @@ The first time in a repo, run `bellhop-ai init` and then `bellhop-ai trust appro
 ```yaml
 - uses: actions/checkout@v4
   with: { fetch-depth: 0 }
-- run: cargo install --locked --git https://github.com/hansjio/bellhop --tag v0.3.0 bellhop-cli
+- run: cargo install --locked --git https://github.com/hansjio/bellhop --tag v0.3.1 bellhop-cli
 - run: bellhop-ai verify --ci
 ```
 
-In `--ci` mode Bellhop compares against the pull request's target branch automatically and reads its settings from that branch, so a PR can't quietly change the rules. It still **runs your test command on the PR's code**, so for untrusted pull requests use an isolated runner with no secrets. Prebuilt binaries (`SHA256SUMS.txt` + `.tar.gz`/`.zip`) are built automatically for upcoming tagged releases via `.github/workflows/release.yml`.
+In `--ci` mode Bellhop compares against the pull request's target branch automatically and reads its settings from that branch, so a PR can't quietly change the rules. It still **runs your test command on the PR's code**, so for untrusted pull requests use an isolated runner with no secrets. Prebuilt binaries (`SHA256SUMS.txt` + `.tar.gz`/`.zip`) are attached to tagged releases (starting with `v0.3.1`) via `.github/workflows/release.yml`.
 
 ## Does it cry wolf?
 
