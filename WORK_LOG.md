@@ -165,3 +165,14 @@
   - `eval/README.md`
   - `eval/run_fpr_corpus.py`
   - `eval/run_paired_ablation.py`
+
+## Retire the v0 PowerShell kit (#44) (`verified_at: 96dc34f`)
+- **Summary:** The Rust CLI replaces the legacy installer, queue, discovery files and templates. CI now runs the same repository hygiene test on all three operating systems.
+- **Verification:** Clippy, 124 Rust tests and the hygiene test passed locally. Bellhop blocked the two protected template deletions and flagged uncommitted files.
+- **Commits:**
+  - `96dc34f chore: remove the legacy v0 PowerShell kit (Refs #44)`
+- **Files Touched:**
+  - `.github/workflows/ci.yml`
+  - `README.md`
+  - `tests/test_kit.py`
+- **Removed:** The installer and all files in the queue, discovery and templates directories (22 files total).
