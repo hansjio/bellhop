@@ -1,7 +1,7 @@
 # bellhop Open Questions & Discussion Log
 
 > **Purpose:** Persistent founder inbox so questions, ideas, and recommended defaults from chat sessions are never lost when messages queue or chats reset. Review and edit your answers here anytime—or let the assistant proceed with the **Recommended Default** until you override it.
-> **Last updated:** 2026-12-09
+> **Last updated:** 2026-12-13
 
 ---
 
@@ -126,3 +126,23 @@
 - **New Vendor Harness Capabilities (`Claude /advisor`, `Antigravity /orchestrator`) & Remote Monitoring (`v0.3+`):** Track Claude's `/advisor` and Antigravity (`agy`)'s `/orchestrator` slash commands in Bellhop's `perks.toml` / Harness Capabilities Advisor and multi-project orchestration design, alongside safe remote-control/mobile monitoring workflows (2026-12-11).
 - **Evidence math for the Truth Gate (`v0.4+`, added 2026-12-12):** Keep all blocking rules deterministic; add statistics only to *measure* them. (1) **Catch rate per rule:** inject known cheats (from `ImpossibleBench`-style scenarios) into real commits and publish the fraction caught with a Wilson confidence interval, since today only the false-alarm side is measured. (2) **Honest false-alarm bound:** commits within a repo are not independent, so also report a repo-level bound next to the 3,500-commit Clopper-Pearson number. A plain bootstrap gives a useless 0 when every repo has zero false alarms (as in the current 2-repo run), so use an exact method over repos (Clopper-Pearson with repos as the trials) and say plainly that 2 repos cannot establish a tight cluster-adjusted bound; add more, varied repos first. Also list per-rule false-alarm counts. (3) **Later, only once labeled data exists:** a small offline model may *rank* non-blocking Tier-2 advisories; it never touches Tier-1 blocks.
 - **"Comment / doc says X but the code does Y" advisory (`v0.4+`, added 2026-12-12):** AI tools often leave comments, docstrings, commit messages, and Markdown (`*SUMMARY*.md`, `WORK_LOG.md`) claiming a fix or behavior the code does not implement. Extend `check-claims` and `verify` so that newly added comments/docs in a diff are surfaced as a **Tier-2 advisory** with the claimed symbol/file and whether the diff really touches it (deterministic first: claimed function or file absent from the diff, claimed test not added, "fixed"/"now handles" text next to unchanged code). Keep it advisory-only because wording is subjective; a model-assisted version could be an optional, opt-in `advise` packet later.
+
+---
+
+## 4. Impact-Ranked `v0.4+` Roadmap (3-Model Consensus, 2026-12-13)
+
+> Consolidated from independent reviews by Gemini, Claude (Opus), and Codex (`gpt-6.3-astra`), ranked by adoption, CI/agent usability, and ecosystem leverage while keeping Bellhop's pure-Rust, zero-token deterministic core.
+
+1. **Rank 1 (Highest Impact — Adoption Unlock): Zero-config `verify --rules-only`**
+   - Scan Git diffs immediately with no `.bellhop.toml` or `trust` ceremony; require SHA-256 `trust` strictly before executing test commands, explicitly report incomplete verification, and stay safe on untrusted PRs.
+2. **Rank 2 (Highest Impact — CI & Zero-Rust Install): Reusable GitHub Action (`uses: hansjio/bellhop@v1`) + prebuilt binaries**
+   - Download prebuilt release archives in seconds instead of running `cargo install` on every CI job, run `verify --ci`, upload SARIF for inline PR diff annotations, and support auditing autonomous/bot-authored PRs.
+3. **Rank 3 (Highest Impact — Agent/Bot API): Versioned `verify --json` + JSON Schema + `bellhop-ai explain <rule_id>`**
+   - Provide a stable machine-readable contract (versioned schema, rule IDs, severity, evidence, exit codes, and remediation hints) so bots and orchestrators never scrape terminal prose.
+4. **Rank 4 (High Impact — Credibility & Proof): Catch-rate benchmarks + broader multi-repo FPR**
+   - Pair the 0-token FPR check with injected-cheat catch-rate measurements (Wilson CI) and a wider multi-language repo corpus (per-rule counts + repo-level Clopper-Pearson bound).
+5. **Rank 5 (High Impact — Ecosystem Reach): JS/TS (`oxc`) then Go cheat rules + standard Git `pre-commit` hook**
+   - Expand deterministic AST cheat detection beyond Python/Rust and ship a `pre-commit` hook so every editor/assistant gets fast local checks without harness-specific hooks.
+6. **Rank 6 (Medium Impact — Extensibility): Declarative custom rules in `.bellhop.toml`**
+   - Base-branch-only, zero executable plugins (decide advisory-only vs. additive hard blocks at design time).
+- **Deferred / Strictly Out of Scope:** Public `bellhop-core` SemVer freeze (defer to `v1.0`), persistent daemon, hosted GitHub App, extra MCP tools beyond the 3-tool cap (`D3`), LLM/ML-driven Tier-1 hard blocks, OS sandboxing (`D6`), desktop app before `v1.0`, and sprawling perks/loadout/marketplace features.
