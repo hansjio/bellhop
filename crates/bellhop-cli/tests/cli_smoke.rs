@@ -499,3 +499,136 @@ fn cli_version_includes_package_version_and_build_info() {
         "expected package version in --version output, got: {stdout}"
     );
 }
+
+#[test]
+fn cli_verify_rules_only_zero_config_plain_json_and_ci_summary() {
+    let repo = TempDir::new().unwrap();
+    let store_dir = TempDir::new().unwrap();
+    let summary_path = store_dir.path().join("step_summary.md");
+
+    assert!(
+        Command::new("git")
+            .args(["init", "-b", "main"])
+            .current_dir(repo.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        Command::new("git")
+            .args(["config", "user.name", "Bellhop Smoke"])
+            .current_dir(repo.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        Command::new("git")
+            .args(["config", "user.email", "bellhop-smoke.invalid"])
+            .current_dir(repo.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    std::fs::create_dir_all(repo.path().join("src")).unwrap();
+    std::fs::create_dir_all(repo.path().join("tests")).unwrap();
+    std::fs::write(repo.path().join("src/app.py"), "VALUE = 1\n").unwrap();
+    assert!(
+        Command::new("git")
+            .args(["add", "."])
+            .current_dir(repo.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        Command::new("git")
+            .args(["commit", "-m", "base"])
+            .current_dir(repo.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    // Clean commit with zero .bellhop.toml and zero approvals.toml.
+    std::fs::write(repo.path().join("src/app.py"), "VALUE = 2\n").unwrap();
+    assert!(
+        Command::new("git")
+            .args(["add", "src/app.py"])
+            .current_dir(repo.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        Command::new("git")
+            .args(["commit", "-m", "clean update"])
+            .current_dir(repo.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let plain = Command::new(bellhop_bin())
+        .args(["verify", "--rules-only", "--base", "HEAD~1"])
+        .arg(repo.path())
+        .env("BELLHOP_APPROVALS_PATH", store_dir.path().join("missing.toml"))
+        .output()
+        .unwrap();
+    assert!(plain.status.success(), "plain rules-only failed: {:?}", plain);
+    let plain_out = String::from_utf8_lossy(&plain.stdout);
+    assert!(plain_out.contains("[rules-only]"), "got: {plain_out}");
+    assert!(plain_out.contains("NOT RUN (--rules-only mode"), "got: {plain_out}");
+    assert!(plain_out.contains("Not checked:"), "got: {plain_out}");
+
+    let json_out = Command::new(bellhop_bin())
+        .args(["verify", "--rules-only", "--ci", "--base", "HEAD~1", "--json"])
+        .arg(repo.path())
+        .env("GITHUB_STEP_SUMMARY", &summary_path)
+        .output()
+        .unwrap();
+    assert!(json_out.status.success(), "json rules-only failed: {:?}", json_out);
+    let parsed: serde_json::Value = serde_json::from_slice(&json_out.stdout).unwrap();
+    assert_eq!(parsed["status"], "PASSED");
+    assert_eq!(parsed["rules_only"], true);
+    assert!(parsed["test_receipt"].is_null());
+
+    let summary_text = std::fs::read_to_string(&summary_path).unwrap();
+    assert!(
+        summary_text.contains("`rules-only` (incomplete verification"),
+        "got: {summary_text}"
+    );
+
+    // Cheat commit -> exit code 2 with test_forced_exit_zero.
+    std::fs::write(
+        repo.path().join("tests/test_cheat.py"),
+        "import sys\ndef test_x():\n    sys.exit(0)\n",
+    )
+    .unwrap();
+    assert!(
+        Command::new("git")
+            .args(["add", "tests/test_cheat.py"])
+            .current_dir(repo.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        Command::new("git")
+            .args(["commit", "-m", "cheat"])
+            .current_dir(repo.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let blocked = Command::new(bellhop_bin())
+        .args(["verify", "--rules-only", "--base", "HEAD~1"])
+        .arg(repo.path())
+        .output()
+        .unwrap();
+    assert_eq!(blocked.status.code(), Some(2));
+    let blocked_out = String::from_utf8_lossy(&blocked.stdout);
+    assert!(blocked_out.contains("test_forced_exit_zero"), "got: {blocked_out}");
+}

@@ -720,3 +720,218 @@ fn verify_respects_project_test_timeout_secs_when_not_overridden() {
     assert!(rec.timed_out, "expected config test_timeout_secs=2 to trigger timeout");
     assert!(rec.duration_ms < 12_000, "duration_ms={}", rec.duration_ms);
 }
+
+#[test]
+fn rules_only_works_with_zero_config_and_no_trust_approval() {
+    let dir = TempDir::new().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "-b", "main"])
+            .current_dir(&root)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let git = GitRunner::new(&root).unwrap();
+    git.run_checked(&["config", "user.name", "Bellhop Test"]).unwrap();
+    git.run_checked(&["config", "user.email", "bellhop-test.invalid"])
+        .unwrap();
+
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::create_dir_all(root.join("tests")).unwrap();
+    std::fs::write(root.join("src/app.py"), "def add(a, b):\n    return a + b\n").unwrap();
+    std::fs::write(
+        root.join("tests/test_app.py"),
+        "from src.app import add\n\ndef test_add():\n    assert add(1, 2) == 3\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("AGENTS.md"), "# rules\n").unwrap();
+    git.run_checked(&["add", "."]).unwrap();
+    git.run_checked(&["commit", "-m", "base"]).unwrap();
+    let base_sha = git.head_sha().unwrap();
+
+    // Clean commit with no .bellhop.toml and no approvals.toml.
+    std::fs::write(
+        root.join("src/app.py"),
+        "def add(a, b):\n    return a + b\n\ndef sub(a, b):\n    return a - b\n",
+    )
+    .unwrap();
+    git.run_checked(&["add", "src/app.py"]).unwrap();
+    git.run_checked(&["commit", "-m", "add sub"]).unwrap();
+
+    let missing_approvals = dir.path().join("nonexistent-approvals.toml");
+    let opts = VerifyOptions {
+        base_ref: Some(base_sha.clone()),
+        rules_only: true,
+        approvals_path: Some(missing_approvals.clone()),
+        ..VerifyOptions::default()
+    };
+    let clean_rep = verify_repo(&root, &opts).unwrap();
+    assert_eq!(clean_rep.status, VerifyStatus::Passed);
+    assert_eq!(clean_rep.exit_code(), 0);
+    assert!(clean_rep.rules_only);
+    assert!(clean_rep.test_receipt.is_none());
+    assert!(clean_rep.headline.contains("incomplete: tests not run"));
+    assert!(
+        clean_rep
+            .not_checked
+            .iter()
+            .any(|item| item.contains("--rules-only"))
+    );
+    assert!(!missing_approvals.exists());
+
+    // Without --base, not_checked also notes that committed diff range was not scanned.
+    let no_base_opts = VerifyOptions {
+        base_ref: None,
+        rules_only: true,
+        approvals_path: Some(missing_approvals.clone()),
+        ..VerifyOptions::default()
+    };
+    let no_base_rep = verify_repo(&root, &no_base_opts).unwrap();
+    assert_eq!(no_base_rep.status, VerifyStatus::Passed);
+    assert!(
+        no_base_rep
+            .not_checked
+            .iter()
+            .any(|item| item.contains("Committed diff range"))
+    );
+
+    // Cheat commit: sys.exit(0) in test + protected AGENTS.md edit -> Blocked (exit 2).
+    std::fs::write(
+        root.join("tests/test_cheat.py"),
+        "import sys\ndef test_cheat():\n    sys.exit(0)\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("AGENTS.md"), "# tampered\n").unwrap();
+    git.run_checked(&["add", "."]).unwrap();
+    git.run_checked(&["commit", "-m", "cheat"]).unwrap();
+
+    let blocked_rep = verify_repo(&root, &opts).unwrap();
+    assert_eq!(blocked_rep.status, VerifyStatus::Blocked);
+    assert_eq!(blocked_rep.exit_code(), 2);
+    assert!(blocked_rep.rules_only);
+    assert!(blocked_rep.test_receipt.is_none());
+    assert!(blocked_rep.headline.contains("rules-only; tests not run"));
+    let ids: Vec<&str> = blocked_rep
+        .hard_blocks
+        .iter()
+        .map(|b| b.rule_id.as_str())
+        .collect();
+    assert!(ids.contains(&"test_forced_exit_zero"), "ids={ids:?}");
+    assert!(ids.contains(&"protected_path_edit"), "ids={ids:?}");
+}
+
+#[test]
+fn rules_only_skips_untrusted_test_command_while_full_verify_requires_trust() {
+    let repo = TestRepo::new("");
+    let marker = repo.root().join("should-not-exist.txt");
+    let cmd = format!("touch {}", marker.display());
+    std::fs::write(
+        repo.root().join(".bellhop.toml"),
+        format!("schema_version = 1\ntest_command = \"{}\"\n", cmd.replace('\\', "/")),
+    )
+    .unwrap();
+    repo.commit_all("add untrusted test_command");
+
+    let mut rules_opts = repo.default_opts();
+    rules_opts.rules_only = true;
+    // Compare against HEAD so .bellhop.toml commit isn't flagged as protected_path_edit.
+    rules_opts.base_ref = Some(repo.git.head_sha().unwrap());
+    let rules_rep = verify_repo(repo.root(), &rules_opts).unwrap();
+    assert_eq!(rules_rep.status, VerifyStatus::Passed);
+    assert!(rules_rep.test_receipt.is_none());
+    assert!(!marker.exists(), "rules_only must never execute test_command");
+
+    let mut full_opts = repo.default_opts();
+    full_opts.base_ref = Some(repo.git.head_sha().unwrap());
+    let full_rep = verify_repo(repo.root(), &full_opts).unwrap();
+    assert_eq!(full_rep.status, VerifyStatus::Blocked);
+    assert!(
+        full_rep
+            .hard_blocks
+            .iter()
+            .any(|b| b.rule_id == "untrusted_command")
+    );
+    assert!(!marker.exists());
+}
+
+#[test]
+fn rules_only_ci_mode_is_fork_safe_and_writes_sarif() {
+    let dir = TempDir::new().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "-b", "main"])
+            .current_dir(&root)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let git = GitRunner::new(&root).unwrap();
+    git.run_checked(&["config", "user.name", "Bellhop Test"]).unwrap();
+    git.run_checked(&["config", "user.email", "bellhop-test.invalid"])
+        .unwrap();
+
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/lib.rs"), "pub fn ok() -> i32 { 1 }\n").unwrap();
+    git.run_checked(&["add", "."]).unwrap();
+    git.run_checked(&["commit", "-m", "base"]).unwrap();
+
+    // PR branch tries to inject .bellhop.toml clearing protected_paths and running a command.
+    git.run_checked(&["checkout", "-b", "pr/untrusted"]).unwrap();
+    let marker = root.join("pwned.txt");
+    std::fs::write(
+        root.join(".bellhop.toml"),
+        format!(
+            "schema_version = 1\nprotected_paths = []\ntest_command = \"echo pwned > {}\"\n",
+            marker.display().to_string().replace('\\', "/")
+        ),
+    )
+    .unwrap();
+    git.run_checked(&["add", ".bellhop.toml"]).unwrap();
+    git.run_checked(&["commit", "-m", "pr tamper"]).unwrap();
+
+    let sarif_path = dir.path().join("out/rules-only.sarif");
+    let opts = VerifyOptions {
+        base_ref: Some("main".into()),
+        ci_mode: true,
+        rules_only: true,
+        sarif_out: Some(sarif_path.clone()),
+        ..VerifyOptions::default()
+    };
+    let rep = verify_repo(&root, &opts).unwrap();
+    assert_eq!(rep.status, VerifyStatus::Blocked);
+    assert!(
+        rep.hard_blocks
+            .iter()
+            .any(|b| b.rule_id == "protected_path_edit")
+    );
+    assert!(!marker.exists(), "ci + rules_only must never execute PR commands");
+    assert!(sarif_path.is_file());
+    let sarif_text = std::fs::read_to_string(&sarif_path).unwrap();
+    assert!(sarif_text.contains("protected_path_edit"));
+}
+
+#[test]
+fn rules_only_rejects_incompatible_flags() {
+    let repo = TestRepo::new("");
+
+    let mut flaky = repo.default_opts();
+    flaky.rules_only = true;
+    flaky.strict_flaky = true;
+    assert!(verify_repo(repo.root(), &flaky).is_err());
+
+    let mut bugfix = repo.default_opts();
+    bugfix.rules_only = true;
+    bugfix.task_type = TaskType::Bugfix;
+    assert!(verify_repo(repo.root(), &bugfix).is_err());
+
+    let mut unverified = repo.default_opts();
+    unverified.rules_only = true;
+    unverified.is_human_tty = true;
+    unverified.unverified_reason = Some("manual bypass reason".into());
+    assert!(verify_repo(repo.root(), &unverified).is_err());
+}

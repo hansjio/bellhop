@@ -110,6 +110,12 @@ pub(super) fn emit_ci_outputs(report: &VerifyReport, sarif_out: Option<&Path>) -
         let _ = writeln!(file, "### bellhop-ai Truth Gate: {:?}", report.status);
         let _ = writeln!(file, "- **Verdict:** {}", report.headline);
         let _ = writeln!(file, "- **HEAD:** `{}`", report.head_sha);
+        if report.rules_only && report.test_receipt.is_none() {
+            let _ = writeln!(
+                file,
+                "- **Mode:** `rules-only` (incomplete verification — test suite not executed)"
+            );
+        }
         if let Some(rec) = &report.test_receipt {
             if rec.timed_out || rec.partial {
                 let reason = if rec.timed_out {
