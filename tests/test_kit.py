@@ -22,7 +22,10 @@ def test_no_forbidden_words():
         dirs[:] = [d for d in dirs if d not in {".git", ".tmp", ".worktrees", "target", ".bellhop", ".pytest_cache", "__pycache__"}]
         for file in files:
             path = Path(root) / file
-            text = path.read_text(encoding="utf-8", errors="ignore")
+            content = path.read_bytes()
+            if file.lower().endswith(".ps1") and not content.isascii():
+                matches.append(f"{path.relative_to(REPO_ROOT)}: non-ASCII PowerShell script")
+            text = content.decode("utf-8", errors="ignore")
             for term in forbidden_terms:
                 if re.search(r"\b" + re.escape(term) + r"\b", text, re.IGNORECASE):
                     matches.append(f"{path.relative_to(REPO_ROOT)}: forbidden term '{term}'")
