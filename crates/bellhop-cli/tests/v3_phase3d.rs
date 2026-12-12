@@ -172,3 +172,88 @@ fn no_git_folder_gives_friendly_guidance_across_init_doctor_preflight_verify() {
     assert!(ver_stderr.contains("undo net"));
     assert!(ver_stderr.contains("git init"));
 }
+
+#[test]
+fn stealth_init_and_solo_main_workflow_leave_zero_tracked_footprint() {
+    let dir = TempDir::new().unwrap();
+    let approvals_dir = TempDir::new().unwrap();
+    let approvals_path = approvals_dir.path().join("approvals.toml");
+
+    git(dir.path(), &["init", "-b", "main"]);
+    std::fs::write(dir.path().join("Cargo.toml"), "[package]\nname = \"solo\"\n").unwrap();
+    git(dir.path(), &["add", "."]);
+    git(dir.path(), &["commit", "-m", "initial"]);
+
+    let init_out = Command::new(bellhop_bin())
+        .args(["init", "--stealth", "--test-command", "git --version"])
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        init_out.status.success(),
+        "init --stealth failed: {}",
+        String::from_utf8_lossy(&init_out.stderr)
+    );
+    assert!(!dir.path().join(".bellhop.toml").exists());
+    assert!(dir.path().join(".bellhop/local.toml").is_file());
+
+    let approve_out = Command::new(bellhop_bin())
+        .args(["trust", "approve", "--from-config", "--repo"])
+        .arg(dir.path())
+        .env("BELLHOP_APPROVALS_PATH", &approvals_path)
+        .output()
+        .unwrap();
+    assert!(
+        approve_out.status.success(),
+        "trust approve failed: {}",
+        String::from_utf8_lossy(&approve_out.stderr)
+    );
+
+    let verify_out = Command::new(bellhop_bin())
+        .arg("verify")
+        .arg(dir.path())
+        .env("BELLHOP_APPROVALS_PATH", &approvals_path)
+        .output()
+        .unwrap();
+    assert!(
+        verify_out.status.success(),
+        "verify failed: {}\n{}",
+        String::from_utf8_lossy(&verify_out.stdout),
+        String::from_utf8_lossy(&verify_out.stderr)
+    );
+
+    let handoff_out = Command::new(bellhop_bin())
+        .args(["handoff", "--next", "Continue solo"])
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        handoff_out.status.success(),
+        "handoff failed: {}",
+        String::from_utf8_lossy(&handoff_out.stderr)
+    );
+    assert!(dir.path().join(".bellhop/HANDOFF.md").is_file());
+
+    let doctor_out = Command::new(bellhop_bin())
+        .arg("doctor")
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        doctor_out.status.success(),
+        "doctor failed: {}",
+        String::from_utf8_lossy(&doctor_out.stderr)
+    );
+
+    let status_out = Command::new("git")
+        .args(["status", "--porcelain"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(status_out.status.success());
+    assert!(
+        String::from_utf8_lossy(&status_out.stdout).trim().is_empty(),
+        "expected clean git status, got: {}",
+        String::from_utf8_lossy(&status_out.stdout)
+    );
+}
