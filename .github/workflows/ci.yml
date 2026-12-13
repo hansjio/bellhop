@@ -44,7 +44,7 @@ jobs:
 
       - name: Run fork-safe Truth Gate on PR
         if: github.event_name == 'pull_request'
-        run: cargo run --bin bellhop-ai -- verify --ci --sarif bellhop-verify.sarif
+        run: cargo run --bin bellhop-ai -- verify --ci --sarif .bellhop/verify.sarif
 
       - name: Smoke-test composite action (local binary, rules-only)
         id: action-local

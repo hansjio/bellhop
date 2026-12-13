@@ -91,10 +91,17 @@ runs:
         GITHUB_ACTOR: ${{ github.actor }}
       run: |
         set -euo pipefail
-        if [ "$INPUT_ONLY_BOTS" != "true" ]; then
-          echo "should_run=true" >> "$GITHUB_OUTPUT"
-          exit 0
-        fi
+        case "$INPUT_ONLY_BOTS" in
+          true) ;;
+          false)
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+            ;;
+          *)
+            echo "::error::Invalid only-bots value '${INPUT_ONLY_BOTS}'; expected 'true' or 'false'."
+            exit 1
+            ;;
+        esac
 
         author=""
         is_bot=false
@@ -200,7 +207,7 @@ runs:
           fi
         fi
 
-        if ! printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+        if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
           echo "::error::Invalid or unresolved Bellhop release tag: '$tag'"
           exit 1
         fi
@@ -249,7 +256,7 @@ runs:
           else
             win_archive=$(cygpath -w "$archive_path")
             win_extract=$(cygpath -w "$extract_dir")
-            powershell.exe -NoProfile -Command "Expand-Archive -LiteralPath '$win_archive' -DestinationPath '$win_extract' -Force"
+            WIN_ARCHIVE="$win_archive" WIN_EXTRACT="$win_extract" powershell.exe -NoProfile -Command 'Expand-Archive -LiteralPath $env:WIN_ARCHIVE -DestinationPath $env:WIN_EXTRACT -Force'
           fi
         fi
 
@@ -285,9 +292,23 @@ runs:
         workdir="${INPUT_WORKING_DIRECTORY:-.}"
         args=("verify" "$workdir" "--ci")
 
-        if [ "$INPUT_RULES_ONLY" = "true" ]; then
-          args+=("--rules-only")
-        fi
+        case "$INPUT_RULES_ONLY" in
+          true) args+=("--rules-only") ;;
+          false) ;;
+          *)
+            echo "::error::Invalid rules-only value '${INPUT_RULES_ONLY}'; expected 'true' or 'false'."
+            exit 1
+            ;;
+        esac
+
+        case "$INPUT_STRICT_FLAKY" in
+          true) args+=("--strict-flaky") ;;
+          false) ;;
+          *)
+            echo "::error::Invalid strict-flaky value '${INPUT_STRICT_FLAKY}'; expected 'true' or 'false'."
+            exit 1
+            ;;
+        esac
 
         base_arg="$INPUT_BASE"
         if [ -z "$base_arg" ] && [ "$GITHUB_EVENT_NAME" = "push" ]; then
@@ -309,12 +330,14 @@ runs:
             /*|[A-Za-z]:/*|[A-Za-z]:\\*) sarif_path="$INPUT_SARIF" ;;
             *) sarif_path="${workdir%/}/${INPUT_SARIF}" ;;
           esac
+          if [ -L "$sarif_path" ]; then
+            echo "::error::Refusing to write SARIF to symlink: $sarif_path"
+            exit 1
+          fi
+          rm -f "$sarif_path"
           args+=("--sarif" "$sarif_path")
         fi
 
-        if [ "$INPUT_STRICT_FLAKY" = "true" ]; then
-          args+=("--strict-flaky")
-        fi
         if [ -n "$INPUT_TASK_TYPE" ]; then
           args+=("--task-type" "$INPUT_TASK_TYPE")
         fi
@@ -327,18 +350,24 @@ runs:
         rc=$?
         set -e
 
-        case "$rc" in
-          0) status="PASSED" ;;
-          2) status="BLOCKED" ;;
-          *) status="ERROR" ;;
-        esac
-
         sarif_exists="false"
         sarif_out=""
-        if [ -n "$sarif_path" ] && [ -f "$sarif_path" ]; then
+        if [ -n "$sarif_path" ] && [ -f "$sarif_path" ] && [ ! -L "$sarif_path" ]; then
           sarif_exists="true"
           sarif_out="$sarif_path"
         fi
+
+        case "$rc" in
+          0) status="PASSED" ;;
+          2)
+            if [ -n "$sarif_path" ] && [ "$sarif_exists" != "true" ]; then
+              status="ERROR"
+            else
+              status="BLOCKED"
+            fi
+            ;;
+          *) status="ERROR" ;;
+        esac
 
         {
           echo "status=$status"

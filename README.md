@@ -32,7 +32,9 @@ The first time in a repo, you can run `bellhop-ai verify --rules-only --base <sh
 
 ```yaml
 - uses: actions/checkout@v4
-  with: { fetch-depth: 0 }
+  with:
+    fetch-depth: 0
+    persist-credentials: false
 - uses: hansjio/bellhop@v1
   # Safe default: rules-only: 'true' (zero config, zero PR code execution).
   # Optional:
