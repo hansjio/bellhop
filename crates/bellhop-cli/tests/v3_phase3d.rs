@@ -383,6 +383,64 @@ fn verify_staged_blocks_staged_jsts_and_go_cheats_ignores_unstaged_and_handles_u
         .collect();
     assert!(rules.contains(&"js_test_only_focused"), "rules={rules:?}");
     assert!(rules.contains(&"go_test_forced_exit_zero"), "rules={rules:?}");
+
+    // Commit baseline, then verify alternate GIT_INDEX_FILE + staged protected-file deletion.
+    git(dir.path(), &["config", "user.name", "Bellhop Test"]);
+    git(dir.path(), &["config", "user.email", "bellhop-test.invalid"]);
+    std::fs::write(dir.path().join("AGENTS.md"), "# Rules\n").unwrap();
+    std::fs::write(dir.path().join("tests/app.test.ts"), "it('ok', () => {});\n").unwrap();
+    std::fs::write(dir.path().join("pkg/app_test.go"), "package pkg\n").unwrap();
+    git(dir.path(), &["add", "."]);
+    git(dir.path(), &["commit", "-m", "baseline"]);
+
+    // Alternate GIT_INDEX_FILE containing a staged JS/TS it.only().
+    let alt_index = dir.path().join(".git/alt-index");
+    std::fs::copy(dir.path().join(".git/index"), &alt_index).unwrap();
+    std::fs::write(
+        dir.path().join("tests/app.test.ts"),
+        "it.only('alt index cheat', () => {});\n",
+    )
+    .unwrap();
+    let add_alt = Command::new("git")
+        .args(["add", "tests/app.test.ts"])
+        .current_dir(dir.path())
+        .env("GIT_INDEX_FILE", &alt_index)
+        .output()
+        .unwrap();
+    assert!(add_alt.status.success());
+
+    let alt_verify = Command::new(bellhop_bin())
+        .args(["verify", "--rules-only", "--staged", "--json"])
+        .arg(dir.path())
+        .env("GIT_INDEX_FILE", &alt_index)
+        .output()
+        .unwrap();
+    assert_eq!(alt_verify.status.code(), Some(2));
+    let alt_rep: Value = serde_json::from_slice(&alt_verify.stdout).unwrap();
+    let alt_rules: Vec<&str> = alt_rep["hard_blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["rule_id"].as_str().unwrap())
+        .collect();
+    assert!(alt_rules.contains(&"js_test_only_focused"), "alt_rules={alt_rules:?}");
+
+    // Staged deletion of AGENTS.md must be blocked by protected_path_edit.
+    git(dir.path(), &["rm", "AGENTS.md"]);
+    let del_verify = Command::new(bellhop_bin())
+        .args(["verify", "--rules-only", "--staged", "--json"])
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(del_verify.status.code(), Some(2));
+    let del_rep: Value = serde_json::from_slice(&del_verify.stdout).unwrap();
+    let del_rules: Vec<&str> = del_rep["hard_blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["rule_id"].as_str().unwrap())
+        .collect();
+    assert!(del_rules.contains(&"protected_path_edit"), "del_rules={del_rules:?}");
 }
 
 #[test]
@@ -391,7 +449,7 @@ fn install_hooks_git_is_idempotent_and_preserves_existing_hook() {
     git(dir.path(), &["init", "-b", "main"]);
     let hook_path = dir.path().join(".git/hooks/pre-commit");
     std::fs::create_dir_all(hook_path.parent().unwrap()).unwrap();
-    std::fs::write(&hook_path, "#!/bin/sh\necho user-hook\n").unwrap();
+    std::fs::write(&hook_path, "#!/bin/sh\necho user-hook\nexit 0\n").unwrap();
 
     let first = Command::new(bellhop_bin())
         .args(["install-hooks", "--harness", "git", "--repo"])
@@ -410,8 +468,11 @@ fn install_hooks_git_is_idempotent_and_preserves_existing_hook() {
     let content = std::fs::read_to_string(&hook_path).unwrap();
     assert!(content.contains("echo user-hook"));
     assert!(content.contains("# BEGIN BELLHOP PRE-COMMIT"));
-    assert!(content.contains("verify --rules-only --staged"));
+    assert!(content.contains("verify --rules-only --staged || exit $?"));
     assert!(content.contains("# END BELLHOP PRE-COMMIT"));
+    let begin_pos = content.find("# BEGIN BELLHOP PRE-COMMIT").unwrap();
+    let exit_pos = content.find("exit 0").unwrap();
+    assert!(begin_pos < exit_pos, "Bellhop block must precede `exit 0`");
 
     // Second run must be idempotent (changed == false).
     let second = Command::new(bellhop_bin())

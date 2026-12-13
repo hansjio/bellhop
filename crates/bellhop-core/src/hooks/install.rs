@@ -305,11 +305,8 @@ const GIT_HOOK_END: &str = "# END BELLHOP PRE-COMMIT";
 
 fn format_git_hook_command(bin_path: &Path) -> String {
     let posix = bin_path.to_string_lossy().replace('\\', "/");
-    if posix.contains(' ') {
-        format!("\"{posix}\" verify --rules-only --staged")
-    } else {
-        format!("{posix} verify --rules-only --staged")
-    }
+    let escaped = posix.replace('\'', "'\\''");
+    format!("'{escaped}' verify --rules-only --staged || exit $?")
 }
 
 fn upsert_git_pre_commit_block(existing: &str, block: &str) -> String {
@@ -330,12 +327,27 @@ fn upsert_git_pre_commit_block(existing: &str, block: &str) -> String {
         return format!("#!/bin/sh\n{block}");
     }
 
-    let mut out = existing.to_string();
-    if !out.ends_with('\n') {
-        out.push('\n');
+    // Prepend right after a leading `#!...` shebang so an existing `exit 0` or `exec`
+    // cannot make Bellhop unreachable or mask its exit status.
+    if existing.starts_with("#!")
+        && let Some(nl) = existing.find('\n')
+    {
+        let (shebang, rest) = existing.split_at(nl + 1);
+        let mut out = String::with_capacity(existing.len() + block.len() + 2);
+        out.push_str(shebang);
+        out.push_str(block);
+        if !rest.is_empty() {
+            out.push('\n');
+            out.push_str(rest);
+        }
+        return out;
     }
-    out.push('\n');
+
+    let mut out = String::with_capacity(existing.len() + block.len() + 12);
+    out.push_str("#!/bin/sh\n");
     out.push_str(block);
+    out.push('\n');
+    out.push_str(existing);
     out
 }
 
@@ -377,11 +389,13 @@ fn install_git_pre_commit_hook(
             std::fs::create_dir_all(parent)?;
         }
         std::fs::write(&hook_path, &rendered)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut perms = std::fs::metadata(&hook_path)?.permissions();
-            perms.set_mode(0o755);
+    }
+    #[cfg(unix)]
+    if !dry_run && hook_path.is_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(&hook_path)?.permissions();
+        if perms.mode() & 0o111 == 0 {
+            perms.set_mode(perms.mode() | 0o755);
             std::fs::set_permissions(&hook_path, perms)?;
         }
     }

@@ -455,7 +455,7 @@ pub(super) fn is_any_test_path(lower: &str) -> bool {
 
 pub(super) fn count_assertions(text: &str) -> usize {
     let re = Regex::new(
-        r"\b(?:assert|assert_eq!|assert_ne!|assert!|expect\(|t\.(?:Fatal|Fatalf|Error|Errorf))\b",
+        r"(?:\b(?:assert|assert_eq!|assert_ne!|assert!|t\.(?:Fatal|Fatalf|Error|Errorf))\b|\bexpect\s*\()",
     )
     .unwrap();
     re.find_iter(text).count()

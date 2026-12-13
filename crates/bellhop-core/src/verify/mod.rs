@@ -273,20 +273,43 @@ fn verify_staged_inner(repo_path: &Path, opts: &VerifyOptions) -> Result<VerifyR
         .map(|e| e.path)
         .collect();
 
-    let staged_out = git.run_raw(&[
-        "diff",
-        "--cached",
-        "--name-only",
-        "-z",
-        "--diff-filter=ACMR",
-    ])?;
-    if staged_out.status_code != 0 {
+    let index_file = std::env::var_os("GIT_INDEX_FILE");
+    let staged_all_out = git.run_raw_with_index(
+        &["diff", "--cached", "--name-only", "-z", "--no-renames"],
+        index_file.as_deref(),
+    )?;
+    if staged_all_out.status_code != 0 {
         return Err(BellhopError::Git(format!(
             "git diff --cached failed: {}",
-            staged_out.stderr.trim()
+            staged_all_out.stderr.trim()
         )));
     }
-    let changed_files: Vec<String> = staged_out
+    let changed_files: Vec<String> = staged_all_out
+        .stdout
+        .split(|&b| b == 0)
+        .filter(|s| !s.is_empty())
+        .map(|s| String::from_utf8_lossy(s).replace('\\', "/"))
+        .filter(|s| !checks::is_scratch_path(s))
+        .collect();
+
+    let staged_content_out = git.run_raw_with_index(
+        &[
+            "diff",
+            "--cached",
+            "--name-only",
+            "-z",
+            "--diff-filter=ACMR",
+            "--no-renames",
+        ],
+        index_file.as_deref(),
+    )?;
+    if staged_content_out.status_code != 0 {
+        return Err(BellhopError::Git(format!(
+            "git diff --cached --diff-filter=ACMR failed: {}",
+            staged_content_out.stderr.trim()
+        )));
+    }
+    let content_files: Vec<String> = staged_content_out
         .stdout
         .split(|&b| b == 0)
         .filter(|s| !s.is_empty())
@@ -314,7 +337,7 @@ fn verify_staged_inner(repo_path: &Path, opts: &VerifyOptions) -> Result<VerifyR
         );
     }
 
-    for rel in &changed_files {
+    for rel in &content_files {
         if checks::is_python_startup_hook(rel) {
             hard_blocks.push(GateFinding::hard_block(
                 "python_startup_hook_tampering",
@@ -325,8 +348,8 @@ fn verify_staged_inner(repo_path: &Path, opts: &VerifyOptions) -> Result<VerifyR
             continue;
         }
 
-        let blob = git.run_raw(&["show", &format!(":{rel}")])?;
-        if blob.status_code != 0 {
+        let blob = git.run_raw_with_index(&["show", &format!(":{rel}")], index_file.as_deref())?;
+        if blob.status_code != 0 || blob.stdout.contains(&0) {
             continue;
         }
         let Ok(text) = String::from_utf8(blob.stdout) else {
@@ -380,7 +403,10 @@ fn verify_staged_inner(repo_path: &Path, opts: &VerifyOptions) -> Result<VerifyR
         }
     }
 
-    let staged_diff = git.run_raw(&["diff", "--cached", "-U0"])?;
+    let staged_diff = git.run_raw_with_index(
+        &["diff", "--cached", "-U0", "--no-renames"],
+        index_file.as_deref(),
+    )?;
     if staged_diff.status_code == 0 {
         let diff_text = String::from_utf8_lossy(&staged_diff.stdout);
         checks::scan_diff_text_heuristics(&diff_text, &cfg, &mut advisories);

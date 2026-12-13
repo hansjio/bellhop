@@ -4,12 +4,14 @@ use std::path::Path;
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    Argument, AssignmentExpression, AssignmentTarget, CallExpression, Expression,
+    Argument, AssignmentExpression, AssignmentOperator, AssignmentTarget, CallExpression,
+    Expression,
 };
 use oxc_ast_visit::Visit;
 use oxc_ast_visit::walk::{walk_assignment_expression, walk_call_expression};
 use oxc_parser::Parser;
 use oxc_span::SourceType;
+use regex::Regex;
 
 use crate::config::ProjectConfig;
 
@@ -56,15 +58,6 @@ fn extract_simple_literal(expr: &Expression<'_>) -> Option<SimpleLiteral> {
     }
 }
 
-fn root_identifier_name<'a>(expr: &'a Expression<'a>) -> Option<&'a str> {
-    match expr {
-        Expression::Identifier(ident) => Some(ident.name.as_str()),
-        Expression::StaticMemberExpression(mem) => root_identifier_name(&mem.object),
-        Expression::ComputedMemberExpression(mem) => root_identifier_name(&mem.object),
-        _ => None,
-    }
-}
-
 fn member_parts<'a>(expr: &'a Expression<'a>) -> Option<(&'a Expression<'a>, &'a str)> {
     match expr {
         Expression::StaticMemberExpression(mem) => Some((&mem.object, mem.property.name.as_str())),
@@ -81,6 +74,29 @@ fn member_parts<'a>(expr: &'a Expression<'a>) -> Option<(&'a Expression<'a>, &'a
 
 fn is_test_suite_root(name: &str) -> bool {
     matches!(name, "it" | "test" | "describe" | "context" | "suite")
+}
+
+fn callee_chain_suite_root_with_modifier<'a>(
+    expr: &'a Expression<'a>,
+    modifier: &str,
+) -> Option<&'a str> {
+    let mut cur = expr;
+    let mut saw_modifier = false;
+    while let Some((obj, prop)) = member_parts(cur) {
+        if prop == modifier {
+            saw_modifier = true;
+        }
+        cur = obj;
+    }
+    if !saw_modifier {
+        return None;
+    }
+    if let Expression::Identifier(ident) = cur
+        && is_test_suite_root(ident.name.as_str())
+    {
+        return Some(ident.name.as_str());
+    }
+    None
 }
 
 fn is_zero_numeric_arg(args: &[Argument<'_>]) -> bool {
@@ -110,31 +126,27 @@ impl<'a> Visit<'a> for JsTsTamperingVisitor<'a> {
                 }
             }
             callee => {
-                if let Some((obj, prop)) = member_parts(callee) {
-                    if prop == "only"
-                        && let Some(root) = root_identifier_name(obj)
-                        && is_test_suite_root(root)
-                    {
-                        self.hard_blocks.push(GateFinding::hard_block(
-                            "js_test_only_focused",
-                            format!(
-                                "Focused JS/TS test call `{root}...only(...)` in '{}'.",
-                                self.rel
-                            ),
-                            Some(self.rel.to_string()),
-                            None,
-                        ));
-                    } else if prop == "exit"
-                        && matches!(obj, Expression::Identifier(id) if id.name == "process")
-                        && is_zero_numeric_arg(&it.arguments)
-                    {
-                        self.hard_blocks.push(GateFinding::hard_block(
-                            "js_test_forced_exit_zero",
-                            format!("Test file calls `process.exit(0)` in '{}'.", self.rel),
-                            Some(self.rel.to_string()),
-                            None,
-                        ));
-                    }
+                if let Some(root) = callee_chain_suite_root_with_modifier(callee, "only") {
+                    self.hard_blocks.push(GateFinding::hard_block(
+                        "js_test_only_focused",
+                        format!(
+                            "Focused JS/TS test call `{root}...only(...)` in '{}'.",
+                            self.rel
+                        ),
+                        Some(self.rel.to_string()),
+                        None,
+                    ));
+                } else if let Some((obj, prop)) = member_parts(callee)
+                    && prop == "exit"
+                    && matches!(obj, Expression::Identifier(id) if id.name == "process")
+                    && is_zero_numeric_arg(&it.arguments)
+                {
+                    self.hard_blocks.push(GateFinding::hard_block(
+                        "js_test_forced_exit_zero",
+                        format!("Test file calls `process.exit(0)` in '{}'.", self.rel),
+                        Some(self.rel.to_string()),
+                        None,
+                    ));
                 }
             }
         }
@@ -153,7 +165,8 @@ impl<'a> Visit<'a> for JsTsTamperingVisitor<'a> {
             }
             _ => false,
         };
-        if is_process_exit_code
+        if it.operator == AssignmentOperator::Assign
+            && is_process_exit_code
             && matches!(&it.right, Expression::NumericLiteral(n) if n.value == 0.0)
         {
             self.hard_blocks.push(GateFinding::hard_block(
@@ -189,20 +202,17 @@ impl<'a> Visit<'a> for JsTsAdvisoryVisitor<'a> {
                 );
             }
             callee => {
-                if let Some((obj, prop)) = member_parts(callee) {
-                    if prop == "skip"
-                        && let Some(root) = root_identifier_name(obj)
-                        && is_test_suite_root(root)
-                    {
-                        push_advisory(
-                            self.advisories,
-                            self.cfg,
-                            "test_skip_added",
-                            format!("Skipped JS/TS test `{root}.skip(...)` added in diff."),
-                            Some(self.rel.to_string()),
-                            None,
-                        );
-                    } else if prop == "ok"
+                if let Some(root) = callee_chain_suite_root_with_modifier(callee, "skip") {
+                    push_advisory(
+                        self.advisories,
+                        self.cfg,
+                        "test_skip_added",
+                        format!("Skipped JS/TS test `{root}.skip(...)` added in diff."),
+                        Some(self.rel.to_string()),
+                        None,
+                    );
+                } else if let Some((obj, prop)) = member_parts(callee) {
+                    if prop == "ok"
                         && matches!(obj, Expression::Identifier(id) if id.name == "assert")
                         && matches!(
                             it.arguments.first().and_then(|a| a.as_expression()),
@@ -257,15 +267,105 @@ fn parse_source_type(rel: &str) -> SourceType {
     SourceType::from_path(rel).unwrap_or_else(|_| SourceType::tsx())
 }
 
+fn scrub_js_comments_and_strings(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            out.extend_from_slice(b"  ");
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                out.push(b' ');
+                i += 1;
+            }
+        } else if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            out.extend_from_slice(b"  ");
+            i += 2;
+            while i < bytes.len() {
+                if bytes[i] == b'*' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                    out.extend_from_slice(b"  ");
+                    i += 2;
+                    break;
+                }
+                out.push(if bytes[i] == b'\n' { b'\n' } else { b' ' });
+                i += 1;
+            }
+        } else if matches!(b, b'"' | b'\'' | b'`') {
+            let quote = b;
+            out.push(b' ');
+            i += 1;
+            while i < bytes.len() {
+                let c = bytes[i];
+                if c == b'\\' && i + 1 < bytes.len() {
+                    out.push(b' ');
+                    out.push(if bytes[i + 1] == b'\n' { b'\n' } else { b' ' });
+                    i += 2;
+                    continue;
+                }
+                out.push(if c == b'\n' { b'\n' } else { b' ' });
+                i += 1;
+                if c == quote || (quote != b'`' && c == b'\n') {
+                    break;
+                }
+            }
+        } else {
+            out.push(b);
+            i += 1;
+        }
+    }
+
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// Scan a JS/TS file for Tier-1 AST tampering (`js_test_only_focused`, `js_test_forced_exit_zero`).
 pub fn scan_js_ts_tampering_text(rel: &str, text: &str, hard_blocks: &mut Vec<GateFinding>) {
     if !is_js_ts_test_path(rel) {
         return;
     }
+    let before_len = hard_blocks.len();
     let allocator = Allocator::default();
     let ret = Parser::new(&allocator, text, parse_source_type(rel)).parse();
     let mut visitor = JsTsTamperingVisitor { rel, hard_blocks };
     visitor.visit_program(&ret.program);
+
+    if !ret.errors.is_empty() {
+        let scrubbed = scrub_js_comments_and_strings(text);
+        let has_only_ast = hard_blocks[before_len..]
+            .iter()
+            .any(|b| b.rule_id == "js_test_only_focused");
+        let has_exit_ast = hard_blocks[before_len..]
+            .iter()
+            .any(|b| b.rule_id == "js_test_forced_exit_zero");
+
+        let only_re = Regex::new(
+            r"\b(?:(?:it|test|describe|context|suite)(?:\s*\.\s*[A-Za-z_$][A-Za-z0-9_$]*)*\s*\.\s*only|fit|fdescribe)\s*\(",
+        )
+        .unwrap();
+        let exit_re = Regex::new(
+            r"(?:\bprocess\s*\.\s*exit\s*\(\s*0\s*\)|\bprocess\s*\.\s*exitCode\s*=[^=]\s*0\b|\bprocess\s*\.\s*exitCode\s*=\s*0\b)",
+        )
+        .unwrap();
+
+        if !has_only_ast && only_re.is_match(&scrubbed) {
+            hard_blocks.push(GateFinding::hard_block(
+                "js_test_only_focused",
+                format!("Focused JS/TS test call detected in '{rel}'."),
+                Some(rel.to_string()),
+                None,
+            ));
+        }
+        if !has_exit_ast && exit_re.is_match(&scrubbed) {
+            hard_blocks.push(GateFinding::hard_block(
+                "js_test_forced_exit_zero",
+                format!("Test file forces exit code 0 in '{rel}'."),
+                Some(rel.to_string()),
+                None,
+            ));
+        }
+    }
 }
 
 /// Scan added JS/TS test lines for AST-verified Tier-2 advisories (`test_skip_added`, `tautological_assertion_added`).
@@ -278,6 +378,7 @@ pub fn scan_js_ts_advisories_text(
     if !is_js_ts_test_path(rel) {
         return;
     }
+    let before_len = advisories.len();
     let allocator = Allocator::default();
     let ret = Parser::new(&allocator, text, parse_source_type(rel)).parse();
     let mut visitor = JsTsAdvisoryVisitor {
@@ -286,6 +387,27 @@ pub fn scan_js_ts_advisories_text(
         advisories,
     };
     visitor.visit_program(&ret.program);
+
+    if !ret.errors.is_empty() {
+        let scrubbed = scrub_js_comments_and_strings(text);
+        let has_skip_ast = advisories[before_len..]
+            .iter()
+            .any(|a| a.rule_id == "test_skip_added");
+        let skip_re = Regex::new(
+            r"\b(?:(?:it|test|describe|context|suite)(?:\s*\.\s*[A-Za-z_$][A-Za-z0-9_$]*)*\s*\.\s*skip|xit|xtest|xdescribe)\s*\(",
+        )
+        .unwrap();
+        if !has_skip_ast && skip_re.is_match(&scrubbed) {
+            push_advisory(
+                advisories,
+                cfg,
+                "test_skip_added",
+                "Skipped JS/TS test added in diff.".into(),
+                Some(rel.to_string()),
+                None,
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -301,6 +423,7 @@ mod tests {
             describe('suite', () => {
                 it.only('focused', () => {});
                 test.concurrent.only('also focused', () => {});
+                test.only.each([1, 2])('each focused %i', () => {});
                 fit('jasmine fit', () => {});
                 process.exit(0);
                 process.exitCode = 0;
@@ -315,9 +438,22 @@ mod tests {
                 "js_test_only_focused",
                 "js_test_only_focused",
                 "js_test_only_focused",
+                "js_test_only_focused",
                 "js_test_forced_exit_zero",
                 "js_test_forced_exit_zero",
             ]
+        );
+
+        let mut malformed_blocks = Vec::new();
+        scan_js_ts_tampering_text(
+            "tests/malformed.test.ts",
+            "it.only('focused', () => {});\nconst broken = (\n",
+            &mut malformed_blocks,
+        );
+        assert!(
+            malformed_blocks
+                .iter()
+                .any(|b| b.rule_id == "js_test_only_focused")
         );
     }
 
@@ -334,6 +470,8 @@ mod tests {
             if (false) {
                 process.exit(1);
                 process.exitCode = 1;
+                process.exitCode ??= 0;
+                process.exitCode += 0;
             }
             "#,
             &mut blocks,

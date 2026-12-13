@@ -116,7 +116,16 @@ impl GitRunner {
 
     /// Execute a `git` command in `repo_root` without failing on non-zero exit.
     pub fn run_raw(&self, args: &[&str]) -> Result<GitOutput> {
-        run_git_raw(&self.repo_root, args)
+        run_git_raw_with_index(&self.repo_root, args, None)
+    }
+
+    /// Execute a `git` command in `repo_root`, optionally honoring an explicit `GIT_INDEX_FILE`.
+    pub fn run_raw_with_index(
+        &self,
+        args: &[&str],
+        index_file: Option<&std::ffi::OsStr>,
+    ) -> Result<GitOutput> {
+        run_git_raw_with_index(&self.repo_root, args, index_file)
     }
 
     /// Execute a `git` command in `repo_root`, failing with `BellhopError::Git` on non-zero exit.
@@ -267,6 +276,14 @@ impl GitRunner {
 }
 
 fn run_git_raw(cwd: &Path, args: &[&str]) -> Result<GitOutput> {
+    run_git_raw_with_index(cwd, args, None)
+}
+
+fn run_git_raw_with_index(
+    cwd: &Path,
+    args: &[&str],
+    index_file: Option<&std::ffi::OsStr>,
+) -> Result<GitOutput> {
     let mut cmd = Command::new("git");
     cmd.current_dir(cwd);
     cmd.args(HARDENED_GIT_CONFIG_ARGS);
@@ -287,6 +304,10 @@ fn run_git_raw(cwd: &Path, args: &[&str]) -> Result<GitOutput> {
         .collect();
     for var in git_vars {
         cmd.env_remove(var);
+    }
+
+    if let Some(idx) = index_file {
+        cmd.env("GIT_INDEX_FILE", idx);
     }
 
     cmd.env("LC_ALL", "C");

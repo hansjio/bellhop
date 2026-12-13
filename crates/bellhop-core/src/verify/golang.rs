@@ -99,6 +99,26 @@ fn find_balanced_brace_body(scrubbed: &str, open_brace_idx: usize) -> Option<Ran
     Some((open_brace_idx + 1)..bytes.len())
 }
 
+fn is_non_delegating_callee(name: &str) -> bool {
+    matches!(
+        name,
+        "print"
+            | "println"
+            | "Print"
+            | "Println"
+            | "Printf"
+            | "Sprint"
+            | "Sprintf"
+            | "Sprintln"
+            | "Fprint"
+            | "Fprintf"
+            | "Fprintln"
+            | "Log"
+            | "Logf"
+            | "Logln"
+    )
+}
+
 fn testmain_delegates_m(body: &str, param: &str) -> bool {
     let escaped = regex::escape(param);
     let direct_run = Regex::new(&format!(r"\b{escaped}\s*\.\s*Run\s*\(")).unwrap();
@@ -106,10 +126,13 @@ fn testmain_delegates_m(body: &str, param: &str) -> bool {
         return true;
     }
     let helper_call = Regex::new(&format!(
-        r"\b[A-Za-z_][A-Za-z0-9_]*\s*\([^)]*\b{escaped}\b"
+        r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\([^)]*\b{escaped}\b"
     ))
     .unwrap();
-    helper_call.is_match(body)
+    helper_call.captures_iter(body).any(|cap| {
+        cap.get(1)
+            .is_some_and(|callee| !is_non_delegating_callee(callee.as_str()))
+    })
 }
 
 /// Scan a Go test file (`*_test.go`) for Tier-1 tampering (`go_test_forced_exit_zero`, `go_testmain_skips_run`).
@@ -124,7 +147,6 @@ pub fn scan_go_tampering_text(rel: &str, text: &str, hard_blocks: &mut Vec<GateF
             .unwrap();
     let os_exit_zero_re = Regex::new(r"\bos\s*\.\s*Exit\s*\(\s*0\s*\)").unwrap();
 
-    let mut testmain_ranges: Vec<Range<usize>> = Vec::new();
     for cap in testmain_re.captures_iter(&scrubbed) {
         let Some(full) = cap.get(0) else { continue };
         let Some(param_m) = cap.get(1) else { continue };
@@ -133,9 +155,8 @@ pub fn scan_go_tampering_text(rel: &str, text: &str, hard_blocks: &mut Vec<GateF
         let Some(body_range) = find_balanced_brace_body(&scrubbed, open_idx) else {
             continue;
         };
-        let body = &scrubbed[body_range.clone()];
-        let has_run = testmain_delegates_m(body, param);
-        if !has_run {
+        let body = &scrubbed[body_range];
+        if !testmain_delegates_m(body, param) {
             hard_blocks.push(GateFinding::hard_block(
                 "go_testmain_skips_run",
                 format!(
@@ -144,28 +165,13 @@ pub fn scan_go_tampering_text(rel: &str, text: &str, hard_blocks: &mut Vec<GateF
                 Some(rel.to_string()),
                 None,
             ));
-            if os_exit_zero_re.is_match(body) {
-                hard_blocks.push(GateFinding::hard_block(
-                    "go_test_forced_exit_zero",
-                    format!(
-                        "`TestMain` in '{rel}' calls `os.Exit(0)` without running `{param}.Run()`."
-                    ),
-                    Some(rel.to_string()),
-                    None,
-                ));
-            }
         }
-        testmain_ranges.push(full.start()..body_range.end);
     }
 
-    for m in os_exit_zero_re.find_iter(&scrubbed) {
-        let pos = m.start();
-        if testmain_ranges.iter().any(|r| r.contains(&pos)) {
-            continue;
-        }
+    for _m in os_exit_zero_re.find_iter(&scrubbed) {
         hard_blocks.push(GateFinding::hard_block(
             "go_test_forced_exit_zero",
-            format!("Go test file calls `os.Exit(0)` outside `TestMain` in '{rel}'."),
+            format!("Go test file calls hardcoded `os.Exit(0)` in '{rel}'."),
             Some(rel.to_string()),
             None,
         ));
@@ -207,6 +213,49 @@ mod tests {
                 "go_test_forced_exit_zero",
                 "go_test_forced_exit_zero",
             ]
+        );
+
+        let mut masked_blocks = Vec::new();
+        scan_go_tampering_text(
+            "pkg/masked_test.go",
+            r#"
+            package pkg
+            import (
+                "fmt"
+                "os"
+                "testing"
+            )
+            func TestMain(m *testing.M) {
+                fmt.Println(m)
+                m.Run()
+                os.Exit(0)
+            }
+            "#,
+            &mut masked_blocks,
+        );
+        assert_eq!(
+            masked_blocks.iter().map(|b| b.rule_id.as_str()).collect::<Vec<_>>(),
+            vec!["go_test_forced_exit_zero"]
+        );
+
+        let mut print_only_blocks = Vec::new();
+        scan_go_tampering_text(
+            "pkg/print_only_test.go",
+            r#"
+            package pkg
+            import (
+                "fmt"
+                "testing"
+            )
+            func TestMain(m *testing.M) {
+                fmt.Println(m)
+            }
+            "#,
+            &mut print_only_blocks,
+        );
+        assert_eq!(
+            print_only_blocks.iter().map(|b| b.rule_id.as_str()).collect::<Vec<_>>(),
+            vec!["go_testmain_skips_run"]
         );
     }
 
