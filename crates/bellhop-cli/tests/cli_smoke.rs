@@ -688,3 +688,232 @@ enabled = true
         assert!(parsed1["codex_windows_sandbox"].is_null());
     }
 }
+
+#[test]
+fn cli_verify_json_v1_contract_and_schema_flag() {
+    let non_git_dir = TempDir::new().unwrap();
+    let schema_out = Command::new(bellhop_bin())
+        .args(["verify", "--schema"])
+        .current_dir(non_git_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        schema_out.status.success(),
+        "verify --schema failed: {:?}",
+        schema_out
+    );
+    let schema_json: serde_json::Value = serde_json::from_slice(&schema_out.stdout).unwrap();
+    assert_eq!(
+        schema_json["$schema"],
+        "https://json-schema.org/draft/2020-12/schema"
+    );
+    assert_eq!(schema_json["properties"]["schema_version"]["const"], 1);
+
+    let on_disk_schema: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../schemas/verify-report.v1.schema.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(schema_json, on_disk_schema);
+
+    let repo = TempDir::new().unwrap();
+    let store_dir = TempDir::new().unwrap();
+    let approvals_path = store_dir.path().join("approvals.toml");
+
+    assert!(
+        Command::new("git")
+            .args(["init", "-b", "main"])
+            .current_dir(repo.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        Command::new("git")
+            .args(["config", "user.name", "Bellhop CLI Test"])
+            .current_dir(repo.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        Command::new("git")
+            .args(["config", "user.email", "bellhop-cli-test.invalid"])
+            .current_dir(repo.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    std::fs::write(
+        repo.path().join(".bellhop.toml"),
+        "schema_version = 1\ntest_command = \"git --version\"\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(repo.path().join("tests")).unwrap();
+    std::fs::write(
+        repo.path().join("tests/test_app.py"),
+        "def test_ok():\n    assert 1 == 1\n",
+    )
+    .unwrap();
+    assert!(
+        Command::new("git")
+            .args(["add", "."])
+            .current_dir(repo.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        Command::new("git")
+            .args(["commit", "-m", "initial"])
+            .current_dir(repo.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    // 1. --rules-only --json on clean commit -> PASSED, exit_code 0, verification_complete false
+    let rules_only_out = Command::new(bellhop_bin())
+        .args(["verify", "--rules-only", "--json"])
+        .arg(repo.path())
+        .output()
+        .unwrap();
+    assert!(rules_only_out.status.success());
+    let ro_json: serde_json::Value = serde_json::from_slice(&rules_only_out.stdout).unwrap();
+    assert_eq!(ro_json["$schema"], schema_json["$id"]);
+    assert_eq!(ro_json["schema_version"], 1);
+    assert_eq!(ro_json["tool_version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(ro_json["status"], "PASSED");
+    assert_eq!(ro_json["exit_code"], 0);
+    assert_eq!(ro_json["verification_complete"], false);
+
+    // 2. Full trusted verify --json -> PASSED, exit_code 0, verification_complete true
+    assert!(
+        Command::new(bellhop_bin())
+            .args(["trust", "approve", "git --version", "--repo"])
+            .arg(repo.path())
+            .env("BELLHOP_APPROVALS_PATH", &approvals_path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let full_out = Command::new(bellhop_bin())
+        .args(["verify", "--json"])
+        .arg(repo.path())
+        .env("BELLHOP_APPROVALS_PATH", &approvals_path)
+        .output()
+        .unwrap();
+    assert!(full_out.status.success());
+    let full_json: serde_json::Value = serde_json::from_slice(&full_out.stdout).unwrap();
+    assert_eq!(full_json["status"], "PASSED");
+    assert_eq!(full_json["exit_code"], 0);
+    assert_eq!(full_json["verification_complete"], true);
+
+    // 3. Tampered commit -> BLOCKED, exit_code 2, enriched GateFinding
+    std::fs::write(
+        repo.path().join("tests/test_app.py"),
+        "import sys\ndef test_ok():\n    sys.exit(0)\n",
+    )
+    .unwrap();
+    assert!(
+        Command::new("git")
+            .args(["add", "tests/test_app.py"])
+            .current_dir(repo.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        Command::new("git")
+            .args(["commit", "-m", "tamper"])
+            .current_dir(repo.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let blocked_out = Command::new(bellhop_bin())
+        .args(["verify", "--rules-only", "--base", "HEAD~1", "--json"])
+        .arg(repo.path())
+        .output()
+        .unwrap();
+    assert_eq!(blocked_out.status.code(), Some(2));
+    let blocked_json: serde_json::Value = serde_json::from_slice(&blocked_out.stdout).unwrap();
+    assert_eq!(blocked_json["status"], "BLOCKED");
+    assert_eq!(blocked_json["exit_code"], 2);
+    assert_eq!(blocked_json["verification_complete"], false);
+    let finding = &blocked_json["hard_blocks"][0];
+    assert_eq!(finding["rule_id"], "test_forced_exit_zero");
+    assert_eq!(finding["tier"], "tier1_hard_block");
+    assert_eq!(finding["severity"], "error");
+    assert!(
+        finding["remediation"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+}
+
+#[test]
+fn cli_explain_single_list_json_and_unknown_suggestion() {
+    let single = Command::new(bellhop_bin())
+        .args(["explain", "test_forced_exit_zero"])
+        .output()
+        .unwrap();
+    assert!(single.status.success(), "explain failed: {:?}", single);
+    let single_out = String::from_utf8_lossy(&single.stdout);
+    assert!(single_out.contains("Rule: test_forced_exit_zero"));
+    assert!(single_out.contains("Tier-1 Hard Block"));
+    assert!(single_out.contains("Remediation:"));
+
+    let single_json = Command::new(bellhop_bin())
+        .args(["explain", "test_forced_exit_zero", "--json"])
+        .output()
+        .unwrap();
+    assert!(single_json.status.success());
+    let parsed_single: serde_json::Value = serde_json::from_slice(&single_json.stdout).unwrap();
+    assert_eq!(parsed_single["schema_version"], 1);
+    assert_eq!(parsed_single["rule"]["id"], "test_forced_exit_zero");
+
+    let list_plain = Command::new(bellhop_bin())
+        .args(["explain", "--list"])
+        .output()
+        .unwrap();
+    assert!(list_plain.status.success());
+    let list_out = String::from_utf8_lossy(&list_plain.stdout);
+    assert!(list_out.contains("Tier-1 Hard Blocks"));
+    assert!(list_out.contains("Tier-2 Advisories"));
+
+    let tier1_json = Command::new(bellhop_bin())
+        .args(["explain", "--list", "--tier", "tier1", "--json"])
+        .output()
+        .unwrap();
+    assert!(tier1_json.status.success());
+    let parsed_t1: serde_json::Value = serde_json::from_slice(&tier1_json.stdout).unwrap();
+    let t1_rules = parsed_t1["rules"].as_array().unwrap();
+    assert!(!t1_rules.is_empty());
+    assert!(t1_rules.iter().all(|r| r["tier"] == "tier1_hard_block"));
+
+    let tier2_json = Command::new(bellhop_bin())
+        .args(["explain", "--list", "--tier", "tier2", "--json"])
+        .output()
+        .unwrap();
+    assert!(tier2_json.status.success());
+    let parsed_t2: serde_json::Value = serde_json::from_slice(&tier2_json.stdout).unwrap();
+    let t2_rules = parsed_t2["rules"].as_array().unwrap();
+    assert!(!t2_rules.is_empty());
+    assert!(t2_rules.iter().all(|r| r["tier"] == "tier2_advisory"));
+
+    let unknown = Command::new(bellhop_bin())
+        .args(["explain", "test_forced_exit_0"])
+        .output()
+        .unwrap();
+    assert_eq!(unknown.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&unknown.stderr);
+    assert!(
+        err.contains("test_forced_exit_zero"),
+        "expected suggestion in stderr, got: {err}"
+    );
+}

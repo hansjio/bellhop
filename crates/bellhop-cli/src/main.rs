@@ -20,7 +20,10 @@ use bellhop_core::init::init_repo_with_options;
 use bellhop_core::preflight::{PreflightStage, run_preflight};
 use bellhop_core::scoreboard::{HistoryEvent, HistoryEventKind, append_history_event};
 use bellhop_core::trust::ApprovalStore;
-use bellhop_core::verify::{TaskType, VerifyOptions, VerifyReport, VerifyStatus, verify_repo};
+use bellhop_core::verify::{
+    RuleTier, TaskType, VerifyOptions, VerifyReport, VerifyStatus, all_rules,
+    build_verify_report_schema_v1, lookup_rule, suggest_similar_rules, verify_repo,
+};
 use bellhop_core::waste::snooze_waste_warning;
 use bellhop_core::{BellhopError, Result};
 
@@ -42,6 +45,12 @@ struct Cli {
 enum CliTaskType {
     General,
     Bugfix,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum CliRuleTier {
+    Tier1,
+    Tier2,
 }
 
 #[derive(Debug, Subcommand)]
@@ -71,6 +80,21 @@ enum Commands {
     },
     /// Run the Two-Tier Deterministic Truth Gate against a repository.
     Verify(Box<VerifyArgs>),
+    /// Explain a Truth Gate rule ID (tier, severity, exit code, why it exists, and how to fix it).
+    Explain {
+        /// Rule ID to explain (e.g. `test_forced_exit_zero`). Omit (or pass `--list`) to list all rules.
+        #[arg(conflicts_with_all = ["list", "tier"])]
+        rule_id: Option<String>,
+        /// List all Truth Gate rules grouped by tier.
+        #[arg(long)]
+        list: bool,
+        /// Filter listed rules to a specific tier (`tier1` or `tier2`).
+        #[arg(long, value_enum)]
+        tier: Option<CliRuleTier>,
+        /// Print machine-readable JSON instead of plain text.
+        #[arg(long)]
+        json: bool,
+    },
     /// Stage 0-2 Pre-Flight Gap Check and repo-grounded starter prompt suggestions.
     Preflight(Box<PreflightArgs>),
     /// Generate a `<2 KB` repo-reconciled `.bellhop/HANDOFF.md` for clean session resets.
@@ -257,6 +281,27 @@ struct VerifyArgs {
     /// Write a SARIF 2.1.0 report file for CI code-scanning integration.
     #[arg(long)]
     sarif: Option<PathBuf>,
+    /// Print the v1 JSON Schema for `verify --json` output and exit.
+    #[arg(
+        long,
+        conflicts_with_all = [
+            "base",
+            "commit",
+            "allow_non_head",
+            "allow_dirty",
+            "clean",
+            "target_ref",
+            "rules_only",
+            "ci",
+            "strict_flaky",
+            "unverified",
+            "reason",
+            "timeout",
+            "claim_files",
+            "sarif"
+        ]
+    )]
+    schema: bool,
     /// Print machine-readable JSON instead of plain text.
     #[arg(long)]
     json: bool,
@@ -502,6 +547,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
         } => cmd_init(repo, test_command, force, stealth, json),
         Commands::Trust { action } => run_trust(action),
         Commands::Verify(args) => {
+            if args.schema {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&build_verify_report_schema_v1()).unwrap()
+                );
+                return Ok(ExitCode::SUCCESS);
+            }
             let VerifyArgs {
                 repo,
                 base,
@@ -519,6 +571,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 timeout,
                 claim_files,
                 sarif,
+                schema: _,
                 json,
             } = *args;
             let is_human_tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
@@ -574,6 +627,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             Ok(ExitCode::from(report.exit_code()))
         }
+        Commands::Explain {
+            rule_id,
+            list,
+            tier,
+            json,
+        } => cmd_explain(rule_id, list, tier, json),
         Commands::Preflight(args) => {
             let PreflightArgs {
                 repo,
@@ -780,6 +839,110 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Commands::Feedback(args) => phase3d::cmd_feedback(*args),
         Commands::FprCheck(args) => phase3d::cmd_fpr_check(*args),
     }
+}
+
+fn cmd_explain(
+    rule_id: Option<String>,
+    list: bool,
+    tier: Option<CliRuleTier>,
+    json: bool,
+) -> Result<ExitCode> {
+    if list || rule_id.is_none() {
+        let rules: Vec<_> = all_rules()
+            .iter()
+            .filter(|r| match tier {
+                None => true,
+                Some(CliRuleTier::Tier1) => r.tier == RuleTier::Tier1HardBlock,
+                Some(CliRuleTier::Tier2) => r.tier == RuleTier::Tier2Advisory,
+            })
+            .collect();
+
+        if json {
+            let payload = serde_json::json!({
+                "schema_version": 1,
+                "rules": rules,
+            });
+            println!("{}", serde_json::to_string_pretty(&payload).unwrap());
+            return Ok(ExitCode::SUCCESS);
+        }
+
+        let tier1: Vec<_> = rules
+            .iter()
+            .copied()
+            .filter(|r| r.tier == RuleTier::Tier1HardBlock)
+            .collect();
+        let tier2: Vec<_> = rules
+            .iter()
+            .copied()
+            .filter(|r| r.tier == RuleTier::Tier2Advisory)
+            .collect();
+
+        if !tier1.is_empty() {
+            anstream::println!("Tier-1 Hard Blocks (exit code 2; cannot be muted):");
+            for r in tier1 {
+                anstream::println!("  - {}: {}", r.id, r.summary);
+            }
+        }
+        if !tier2.is_empty() {
+            if tier.is_none() {
+                anstream::println!();
+            }
+            anstream::println!("Tier-2 Advisories (exit code 0; mutable via muted_advisories):");
+            for r in tier2 {
+                anstream::println!("  - {}: {}", r.id, r.summary);
+            }
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let id = rule_id.expect("rule_id checked above");
+    let Some(spec) = lookup_rule(&id) else {
+        let suggestions = suggest_similar_rules(&id, 3);
+        let did_you_mean = if suggestions.is_empty() {
+            String::new()
+        } else {
+            format!(" Did you mean: {}?", suggestions.join(", "))
+        };
+        return Err(BellhopError::Config(format!(
+            "Unknown Truth Gate rule '{}'.{} Run `bellhop-ai explain --list` to see all rules.",
+            id.trim(),
+            did_you_mean
+        )));
+    };
+
+    if json {
+        let payload = serde_json::json!({
+            "schema_version": 1,
+            "rule": spec,
+        });
+        println!("{}", serde_json::to_string_pretty(&payload).unwrap());
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let tier_label = match spec.tier {
+        RuleTier::Tier1HardBlock => "Tier-1 Hard Block (exit code 2; cannot be muted)",
+        RuleTier::Tier2Advisory => "Tier-2 Advisory (exit code 0; mutable via muted_advisories)",
+    };
+    let severity_label = match spec.severity {
+        bellhop_core::verify::RuleSeverity::Error => "error",
+        bellhop_core::verify::RuleSeverity::Warning => "warning",
+    };
+    anstream::println!("Rule: {}", spec.id);
+    anstream::println!("Tier: {tier_label}");
+    anstream::println!("Severity: {severity_label}");
+    anstream::println!(
+        "Runs in --rules-only: {}",
+        if spec.triggers_in_rules_only {
+            "yes"
+        } else {
+            "no (requires test execution)"
+        }
+    );
+    anstream::println!("Summary: {}", spec.summary);
+    anstream::println!("Why: {}", spec.why);
+    anstream::println!("Remediation: {}", spec.remediation);
+
+    Ok(ExitCode::SUCCESS)
 }
 
 fn cmd_init(
@@ -1098,6 +1261,12 @@ fn print_verify_report(report: &VerifyReport) {
         for a in &report.advisories {
             anstream::println!("  - [{}] {}", a.rule_id, a.message);
         }
+    }
+
+    if !report.hard_blocks.is_empty() || !report.advisories.is_empty() {
+        anstream::println!(
+            "\nTip: run `bellhop-ai explain <rule_id>` for why a rule triggered and how to fix it."
+        );
     }
 
     print_human_review_focus(&report.human_review_focus);

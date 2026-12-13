@@ -14,6 +14,8 @@ cargo install --locked --git https://github.com/hansjio/bellhop bellhop-cli
 bellhop-ai selftest     # proves it works on your machine
 bellhop-ai verify --rules-only --base <commit-before-the-AI-work>   # zero-config rule scan (no init/trust; skips tests)
 bellhop-ai verify --base <commit-before-the-AI-work>                # full gate + trusted test command
+bellhop-ai verify --json                                            # machine-readable v1 contract (see --schema)
+bellhop-ai explain <rule_id>                                        # why a rule triggered and how to fix it
 bellhop-ai verify --allow-dirty                                     # lets the run proceed with uncommitted files; they're included in the file checks, but diff advisories (e.g. added skips) only see committed changes
 ```
 
@@ -110,8 +112,11 @@ bellhop-ai trust approve --from-config
 bellhop-ai preflight --suggest
 bellhop-ai preflight --prompt "fix login timeout" --write-spec
 
-# 4. Run the Two-Tier Truth Gate (or fork-safe CI mode with SARIF output)
+# 4. Run the Two-Tier Truth Gate (or fork-safe CI mode with SARIF / versioned JSON output)
 bellhop-ai verify
+bellhop-ai verify --json                   # versioned v1 output (schemas/verify-report.v1.schema.json)
+bellhop-ai verify --schema                 # print the Draft 2020-12 JSON Schema
+bellhop-ai explain --list                  # list all Truth Gate rules (or `explain <rule_id>`)
 # Pull requests: base is picked automatically from the PR target branch
 bellhop-ai verify --ci --sarif .bellhop/verify.sarif
 # Push runs (no PR): use the commit before the push as the base (in GitHub Actions: ${{ github.event.before }}; for a brand-new branch, use the branch point)
