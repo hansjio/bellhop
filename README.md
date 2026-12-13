@@ -179,6 +179,21 @@ bellhop-ai feedback --fp --rule-id test_forced_exit_zero
 bellhop-ai fpr-check . --limit 3500
 ```
 
+### `v0.4.0` Additions (Zero-Config, CI Action, & Machine-Readable API)
+
+```powershell
+# Zero-config diff & rule scan (no .bellhop.toml or Workspace Trust needed; skips tests)
+bellhop-ai verify --rules-only --base <commit-before-AI-work>
+
+# Versioned JSON contract & Draft 2020-12 schema for bots/CI
+bellhop-ai verify --json
+bellhop-ai verify --schema
+
+# Inspect any of the 31 Truth Gate rules (why it triggered + how to fix)
+bellhop-ai explain test_forced_exit_zero
+bellhop-ai explain --list --tier tier1
+```
+
 ### Where Does Memory Live?
 
 ```mermaid
@@ -214,6 +229,7 @@ flowchart LR
 |---|---|
 | `crates/bellhop-core/` | Pure-Rust core library (`git`, `config`, `trust`, `firewall`, `worktree`, `providers`, `review`, `verify`, `preflight`, `handoff`, `doctor`, `hooks`, `advise`, `waste`, `loadout`, `perks`, `scoreboard`, and more) |
 | `crates/bellhop-cli/` | Thin `bellhop-ai` CLI binary and end-to-end integration tests |
+| `schemas/` | Versioned JSON Schemas (Draft 2020-12) for machine-readable `verify --json` output |
 | `eval/` | Python 3.12+ benchmark harness, kept separate from the Rust runtime |
 | `docs/` | Locked decisions, research notes, and the staged blueprint |
 

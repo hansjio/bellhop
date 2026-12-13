@@ -11,7 +11,7 @@
    ```powershell
    bellhop-ai --version
    ```
-   - **Good:** Prints `bellhop-ai 0.1.0` (or current version).
+   - **Good:** Prints `bellhop-ai 0.3.1` (or current version).
    - **Bad (report this!):** Says *"bellhop-ai is not recognized"*. Close and reopen your terminal first; if it still happens, tell me.
 
 ---
@@ -32,6 +32,7 @@ Move into your other project folder (for example `cd E:\your-other-project`):
 
 ```powershell
 bellhop-ai doctor
+bellhop-ai verify --rules-only --base HEAD~1   # zero-config rule scan; use `bellhop-ai explain <rule_id>` if a rule blocks
 ```
 - **What to look for:**
   - `bellhop-ai doctor: HEALTHY`
@@ -48,7 +49,7 @@ bellhop-ai preflight --suggest
 
 ## Step 3 — Initialize & Verify That Project (Without Editing Any Code)
 
-Create minimal `.bellhop.toml` settings in that project:
+Create minimal `.bellhop.toml` settings in that project (or use `--stealth` on OSS/team repos to write `.bellhop/local.toml` without touching tracked files):
 ```powershell
 bellhop-ai init
 ```

@@ -1,7 +1,7 @@
 # Bellhop Architecture Decisions & Living Log
 
 > **Purpose:** Single human-readable source of truth capturing all locked decisions, rejected alternatives, explicit non-goals, and open questions—cross-referenced to [RESEARCH_SYNTHESIS.md](RESEARCH_SYNTHESIS.md) and [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md) so decisions never remain trapped in chat history.
-> **Last updated:** 2026-12-11
+> **Last updated:** 2026-12-13
 
 ---
 
@@ -90,11 +90,12 @@
 1. **Shipped (`v0.1.0` & `v0.2.0`):**
    - `v0.1` core (`init`, `trust`, `verify`, `preflight`, `handoff`, `digest`/`check-claims`, `doctor`/`selftest`) and `v0.2.0` (tagged `v0.2.0` on `main`: cross-bucket delegation, billing/MCP firewall, short-path worktrees, blind cross-family `review`, atomic CAS `land`) are shipped.
    - Reserve `bellhop-ai` / `bellhop-ai-core` on `crates.io` / `PyPI` / `npm` prior to public launch (keeping the GitHub repository named `bellhop`).
-2. **Active Milestone (`v0.3.0` Phases 3A–3D):**
-   - **Phase 3A (Implemented):** Single compiled native Rust hook dispatcher (`bellhop-ai hook <claude|codex|agy> <event>`) + `bellhop-ai install-hooks` with `.bellhop/worker.lock` recursion blocking, bounded `Stop` loop guard, and `#17`/`#20` secret-glob/`PreCompact`/`SessionStart` fixes.
-   - **Phase 3B (Implemented):** Ultra-thin 3-tool `stdio` MCP (`rmcp v3.12+`, `default-features = false`), explicit `(model, effort)` isolation, `verify --clean` (`#15`, `#19`), `<= 2 KB` cross-family `advise` (`#21`), and `W01`–`W07` waste warnings.
-   - **Phase 3C (Shipped on `main` — PR #24):** Trust-safe `.bellhop.toml` `[roles]` + `.bellhop/local.toml` stealth overlay, managed-copy Loadout Manager (`bellhop-ai loadout`), and dated `perks.toml` advisor (`bellhop-ai perks`).
-   - **Phase 3D (Merged on `main` — PR #25, plus Community Standards PR #27):** Local `0600` `history.jsonl` + `stats` + scrubbed `feedback`, 0-token `fpr-check` Clopper-Pearson replay engine, `eval/` Python 3.12+ paired-ablation & FPR corpus harness, and `#22` no-git/beginner UX polish. Live 0-token Tier-1 FPR certification completed across `2` repositories (`N = 3,500` clean commits, `k = 0` false positives, `0.0000%` observed FPR, `0.0856%` 95% Clopper-Pearson upper bound `<= 0.1%`); `v0.3.0` SemVer bump & release docs prepared, with final `v0.3.0` tag pending 3-OS CI & external dogfood confirmation.
-3. **Deferred to `v1.0` / `v2.0`:**
+2. **Shipped (`v0.3.0` & `v0.3.1`):**
+   - **Phase 3A–3D (`v0.3.0`):** Single compiled native Rust hook dispatcher (`bellhop-ai hook <claude|codex|agy> <event>` + `install-hooks`), ultra-thin 3-tool `stdio` MCP (`rmcp v3.12+`), explicit `(model, effort)` isolation, `verify --clean` (`#15`, `#19`), `<= 2 KB` cross-family `advise` (`#21`), `W01`–`W07` waste warnings, trust-safe `.bellhop.toml` `[roles]` + `.bellhop/local.toml`, managed-copy Loadout Manager, dated `perks.toml`, local `0600` `history.jsonl` + `stats` + scrubbed `feedback`, 0-token `fpr-check` (`N = 3,500`, `k = 0`, `0.0856%` 95% Clopper-Pearson upper bound), and `eval/` harness.
+   - **`v0.3.1`:** `init --stealth`, worktree sandbox access to git common-dir/venvs/`node_modules/.bin`, 3-OS prebuilt-binary release workflow, and legacy v0 PowerShell kit retirement.
+3. **Active Milestone (`v0.4.0`):**
+   - **Shipped (Ranks 1–3):** Zero-config `verify --rules-only` (`#58`), reusable GitHub Action (`action.yml` / `hansjio/bellhop@v1`) + 5-target prebuilt release binaries + SARIF 2.1.0 (`#69`), and versioned `verify --json` v1 + Draft 2020-12 JSON Schema (`schemas/verify-report.v1.schema.json` + `verify --schema`) + `bellhop-ai explain` (`#71`).
+   - **Queued (Ranks 4–6):** Catch-rate benchmarks (Wilson CI) + broader multi-repo FPR, JS/TS (`oxc`) + Go rules + Git `pre-commit` hook, and declarative custom rules in `.bellhop.toml`.
+4. **Deferred to `v1.0` / `v2.0`:**
    - Native Desktop App in pure Rust (`GPUI 0.3.0` + `gpui-kit` primary target, `Iced 0.14+` fallback) once `v0.3` schemas stabilize.
    - Offline classical ML routing / Tier-2 risk-ranking calibration strictly after deterministic rules and real `Harbor` logs exist.
