@@ -108,11 +108,12 @@ pub fn dispatch_hook_with_mode(
     repo_override: Option<&Path>,
     stop_mode_override: Option<StopHookMode>,
 ) -> HookOutcome {
-    if harness == HookHarness::Agy {
-        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            dispatch_inner(harness, event, stdin_json, repo_override, stop_mode_override)
-        }));
-        return match res {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        dispatch_inner(harness, event, stdin_json, repo_override, stop_mode_override)
+    }));
+
+    match harness {
+        HookHarness::Agy => match res {
             Ok(Ok(mut out)) => {
                 // Antigravity (`agy`) treats any non-zero exit as fail-closed tool lock.
                 out.exit_code = 0;
@@ -134,18 +135,32 @@ pub fn dispatch_hook_with_mode(
                 reason: None,
                 skipped_reason: Some("agy_panic_fail_open".to_string()),
             },
-        };
-    }
-
-    match dispatch_inner(harness, event, stdin_json, repo_override, stop_mode_override) {
-        Ok(out) => out,
-        Err(err) => HookOutcome {
-            exit_code: 0,
-            stdout: None,
-            stderr: Some(format!("bellhop-ai hook error: {err}")),
-            blocked: false,
-            reason: None,
-            skipped_reason: Some("hook_error_fail_open".to_string()),
+        },
+        HookHarness::Claude => match res {
+            Ok(Ok(out)) => out,
+            // Claude Code treats unexpected stderr/malformed stdout on fail-open as
+            // "hook gave no usable answer"; emit a silent exit-0 allow no-op instead.
+            Ok(Err(_)) => HookOutcome::allow_noop(Some("claude_error_fail_open")),
+            Err(_) => HookOutcome::allow_noop(Some("claude_panic_fail_open")),
+        },
+        HookHarness::Codex => match res {
+            Ok(Ok(out)) => out,
+            Ok(Err(err)) => HookOutcome {
+                exit_code: 0,
+                stdout: None,
+                stderr: Some(format!("bellhop-ai hook error: {err}")),
+                blocked: false,
+                reason: None,
+                skipped_reason: Some("hook_error_fail_open".to_string()),
+            },
+            Err(_) => HookOutcome {
+                exit_code: 0,
+                stdout: None,
+                stderr: Some("bellhop-ai hook panic recovered (fail-open)".to_string()),
+                blocked: false,
+                reason: None,
+                skipped_reason: Some("hook_panic_fail_open".to_string()),
+            },
         },
     }
 }
@@ -791,5 +806,49 @@ mod tests {
             Some(repo.path()),
         );
         assert!(tampered.blocked);
+    }
+
+    #[test]
+    fn claude_fail_open_is_silent_allow_on_malformed_input_and_non_git_dir() {
+        let non_git = TempDir::new().unwrap();
+        let out_non_git = dispatch_hook(
+            HookHarness::Claude,
+            HookEvent::PreToolUse,
+            r#"{"tool_name":"Bash","tool_input":{"command":"echo ok"}}"#,
+            Some(non_git.path()),
+        );
+        assert_eq!(out_non_git.exit_code, 0);
+        assert!(!out_non_git.blocked);
+        assert!(out_non_git.stdout.is_none());
+        assert!(out_non_git.stderr.is_none());
+
+        let repo = init_repo();
+        let out_bad_json = dispatch_hook(
+            HookHarness::Claude,
+            HookEvent::PreToolUse,
+            "{not valid json",
+            Some(repo.path()),
+        );
+        assert_eq!(out_bad_json.exit_code, 0);
+        assert!(!out_bad_json.blocked);
+        assert!(out_bad_json.stdout.is_none());
+        assert!(out_bad_json.stderr.is_none());
+
+        // Broken .bellhop.toml triggers Err in dispatch_inner; Claude must fail open silently.
+        std::fs::write(repo.path().join(".bellhop.toml"), "not = [valid toml").unwrap();
+        let out_err = dispatch_hook(
+            HookHarness::Claude,
+            HookEvent::PreToolUse,
+            r#"{"tool_name":"Edit","tool_input":{"file_path":"src/lib.rs"}}"#,
+            Some(repo.path()),
+        );
+        assert_eq!(out_err.exit_code, 0);
+        assert!(!out_err.blocked);
+        assert!(out_err.stdout.is_none());
+        assert!(out_err.stderr.is_none());
+        assert_eq!(
+            out_err.skipped_reason.as_deref(),
+            Some("claude_error_fail_open")
+        );
     }
 }

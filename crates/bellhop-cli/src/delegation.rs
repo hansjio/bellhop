@@ -384,9 +384,30 @@ pub fn cmd_delegate(
     ev.cooldown_hit = res.signal.starts_with("usage_limit_exceeded");
     let _ = append_history_event(None, &ev);
 
-    // Save WIP checkpoint automatically if worker hit quota cooldown.
-    let wip_sha = if res.signal.starts_with("usage_limit_exceeded") {
+    // Record author_family in worktree metadata and checkpoint uncommitted edits on
+    // quota cooldown or clean completion (for sandboxed workers that cannot write `.git`).
+    if worker_scope == WorkerScope::WorktreeWrite {
+        let model_for_family = if res.model.trim().is_empty() {
+            entry.model.trim()
+        } else {
+            res.model.trim()
+        };
+        let family = canonical_model_family(entry.kind, model_for_family);
+        let _ = bellhop_core::worktree::record_worktree_author(
+            &wt.path,
+            &res.provider,
+            model_for_family,
+            family,
+        );
+    }
+
+    let is_cooldown = res.signal.starts_with("usage_limit_exceeded");
+    let wip_sha = if is_cooldown {
         mgr.commit_wip(&task_id, "usage limit cooldown").ok().flatten()
+    } else if worker_scope == WorkerScope::WorktreeWrite && res.exit_code == 0 && !res.timed_out {
+        mgr.commit_wip(&task_id, &format!("delegate {} checkpoint", res.provider))
+            .ok()
+            .flatten()
     } else {
         None
     };
@@ -411,7 +432,11 @@ pub fn cmd_delegate(
             res.signal
         );
         if let Some(wip) = wip_sha {
-            anstream::println!("  quota cooldown WIP commit saved: {wip}");
+            if is_cooldown {
+                anstream::println!("  quota cooldown WIP commit saved: {wip}");
+            } else {
+                anstream::println!("  worktree checkpoint commit saved: {wip}");
+            }
         }
         for warn in &res.sandbox_warnings {
             anstream::println!("  warning [sandbox]: {warn}");
@@ -441,10 +466,16 @@ pub fn cmd_review(
 ) -> Result<ExitCode> {
     let (_, loaded) = GlobalConfig::load_or_default(None)?;
     let cfg = effective_config_for_repo(loaded.config, Some(&repo))?;
-    let builder_family = builder_provider
+    let builder_family: Option<String> = builder_provider
         .as_deref()
         .and_then(|name| cfg.providers.get(name))
-        .map(|p| canonical_model_family(p.kind, &p.model));
+        .map(|p| canonical_model_family(p.kind, &p.model).to_string())
+        .or_else(|| {
+            GitRunner::discover(&repo)
+                .ok()
+                .and_then(|g| bellhop_core::worktree::read_worktree_meta(g.repo_root()))
+                .and_then(|m| m.author_family)
+        });
 
     if dry_run {
         let bundle = build_blind_review_bundle(&repo, &base, spec.as_deref(), &VerifyOptions::default())?;
@@ -467,7 +498,7 @@ pub fn cmd_review(
         &repo,
         &cfg,
         &base,
-        builder_family,
+        builder_family.as_deref(),
         spec.as_deref(),
         &VerifyOptions::default(),
         timeout,

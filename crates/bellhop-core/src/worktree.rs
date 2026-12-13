@@ -25,6 +25,12 @@ pub struct WorktreeMeta {
     pub base_sha: String,
     pub target_branch: Option<String>,
     pub worktree_path: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_family: Option<String>,
 }
 
 /// Summary returned after creating or opening a worktree.
@@ -175,6 +181,9 @@ impl WorktreeManager {
             base_sha: resolved_base.clone(),
             target_branch,
             worktree_path: canonical_wt.clone(),
+            last_provider: None,
+            last_model: None,
+            author_family: None,
         };
         std::fs::write(
             bh_dir.join("meta.json"),
@@ -281,8 +290,7 @@ impl WorktreeManager {
             .filter(|p| {
                 !p.starts_with(".bellhop/")
                     && !p.starts_with(".tmp/")
-                    && !p.ends_with(".env")
-                    && !p.contains("/.env")
+                    && !crate::hooks::policy::is_secret_path(p)
             })
             .collect();
         if stageable.is_empty() {
@@ -481,9 +489,34 @@ fn resolve_worktree_base(repo_root: &Path, cfg: &ProjectConfig) -> Result<PathBu
     Ok(repo_root.join(".bellhop").join("worktrees"))
 }
 
-fn read_meta(wt_path: &Path) -> Option<WorktreeMeta> {
+/// Read `<worktree>/.bellhop/meta.json` if present and valid.
+pub fn read_worktree_meta(wt_path: &Path) -> Option<WorktreeMeta> {
     let text = std::fs::read_to_string(wt_path.join(".bellhop").join("meta.json")).ok()?;
     serde_json::from_str(&text).ok()
+}
+
+/// Record the last delegating provider, model, and canonical `author_family` in
+/// `<worktree>/.bellhop/meta.json` (no-op if `meta.json` does not exist).
+pub fn record_worktree_author(
+    wt_path: &Path,
+    provider: &str,
+    model: &str,
+    author_family: &str,
+) -> Result<()> {
+    let meta_path = wt_path.join(".bellhop").join("meta.json");
+    let Some(mut meta) = read_worktree_meta(wt_path) else {
+        return Ok(());
+    };
+    meta.last_provider = (!provider.trim().is_empty()).then(|| provider.trim().to_string());
+    meta.last_model = (!model.trim().is_empty()).then(|| model.trim().to_string());
+    meta.author_family =
+        (!author_family.trim().is_empty()).then(|| author_family.trim().to_string());
+    std::fs::write(&meta_path, serde_json::to_string_pretty(&meta).unwrap())?;
+    Ok(())
+}
+
+fn read_meta(wt_path: &Path) -> Option<WorktreeMeta> {
+    read_worktree_meta(wt_path)
 }
 
 #[cfg(test)]
@@ -591,5 +624,51 @@ mod tests {
             .status_code
             == 0;
         assert!(!exists);
+    }
+
+    #[test]
+    fn meta_author_roundtrip_legacy_compat_and_commit_wip_skips_secrets() {
+        let (_dir, wt_root, git) = setup_repo();
+        let mgr = WorktreeManager {
+            git,
+            branch_prefix: "bellhop/".into(),
+            worktree_base: wt_root.path().to_path_buf(),
+        };
+
+        let info = mgr.create("T03", None).unwrap();
+
+        // 1. Legacy meta.json without author fields deserializes cleanly.
+        let legacy_json = serde_json::json!({
+            "task_id": "t03",
+            "branch": "bellhop/t03",
+            "base_sha": info.base_sha,
+            "target_branch": "main",
+            "worktree_path": info.path,
+        });
+        std::fs::write(
+            info.path.join(".bellhop").join("meta.json"),
+            serde_json::to_string_pretty(&legacy_json).unwrap(),
+        )
+        .unwrap();
+        let loaded = read_worktree_meta(&info.path).unwrap();
+        assert_eq!(loaded.author_family, None);
+
+        // 2. record_worktree_author + read_worktree_meta round-trip.
+        record_worktree_author(&info.path, "codex", "gpt-6-astra", "openai").unwrap();
+        let updated = read_worktree_meta(&info.path).unwrap();
+        assert_eq!(updated.last_provider.as_deref(), Some("codex"));
+        assert_eq!(updated.last_model.as_deref(), Some("gpt-6-astra"));
+        assert_eq!(updated.author_family.as_deref(), Some("openai"));
+
+        // 3. commit_wip commits normal edits while skipping .env.local / secret files.
+        std::fs::write(info.path.join("work.txt"), "checkpoint me\n").unwrap();
+        std::fs::write(info.path.join(".env.local"), "SECRET=123\n").unwrap();
+        let sha = mgr.commit_wip("T03", "delegate codex checkpoint").unwrap();
+        assert!(sha.is_some());
+
+        let wt_git = GitRunner::new(&info.path).unwrap();
+        let committed_files = wt_git.run_checked(&["show", "--name-only", "--format="]).unwrap();
+        assert!(committed_files.contains("work.txt"));
+        assert!(!committed_files.contains(".env.local"));
     }
 }
