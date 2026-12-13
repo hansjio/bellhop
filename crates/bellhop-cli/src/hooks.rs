@@ -87,6 +87,12 @@ pub fn cmd_hook(
     repo: Option<PathBuf>,
     stop_mode: Option<CliStopMode>,
 ) -> Result<ExitCode> {
+    if matches!(harness, CliHookHarness::Claude) {
+        // Suppress Rust's default stderr panic printer so catch_unwind fail-open
+        // stays silent for Claude Code.
+        std::panic::set_hook(Box::new(|_| {}));
+    }
+
     let stdin_json = if std::io::stdin().is_terminal() {
         "{}".to_string()
     } else {

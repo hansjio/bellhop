@@ -14,7 +14,7 @@ use bellhop_core::providers::{
     detect_installed_providers, run_provider, setup_global_config,
 };
 use bellhop_core::review::{
-    BlindVerdict, build_blind_review_bundle, run_blind_review_for_family,
+    BlindVerdict, build_blind_review_bundle, run_blind_review_for_families,
 };
 use bellhop_core::scoreboard::{HistoryEvent, HistoryEventKind, append_history_event};
 use bellhop_core::verify::{VerifyOptions, VerifyStatus};
@@ -361,6 +361,25 @@ pub fn cmd_delegate(
         Vec::new()
     };
 
+    // Checkpoint any leftover dirty edits from a prior interrupted/failed run without
+    // changing WorktreeMeta authorship so a no-op follow-up run cannot claim prior work.
+    if worker_scope == WorkerScope::WorktreeWrite
+        && let Err(err) = mgr.commit_wip(&task_id, "pre-delegate leftover checkpoint")
+    {
+        eprintln!("  warning [worktree]: pre-delegate checkpoint failed: {err}");
+    }
+
+    let pre_snapshot = if worker_scope == WorkerScope::WorktreeWrite {
+        GitRunner::new(&wt.path).ok().map(|g| {
+            (
+                g.head_sha().ok(),
+                g.run_checked(&["status", "--porcelain=v1"]).ok(),
+            )
+        })
+    } else {
+        None
+    };
+
     let req = ProviderRequest {
         prompt,
         scope: worker_scope,
@@ -384,12 +403,49 @@ pub fn cmd_delegate(
     ev.cooldown_hit = res.signal.starts_with("usage_limit_exceeded");
     let _ = append_history_event(None, &ev);
 
-    // Save WIP checkpoint automatically if worker hit quota cooldown.
-    let wip_sha = if res.signal.starts_with("usage_limit_exceeded") {
-        mgr.commit_wip(&task_id, "usage limit cooldown").ok().flatten()
+    let is_cooldown = res.signal.starts_with("usage_limit_exceeded");
+    let wip_res = if is_cooldown {
+        mgr.commit_wip(&task_id, "usage limit cooldown")
+    } else if worker_scope == WorkerScope::WorktreeWrite && res.exit_code == 0 && !res.timed_out {
+        mgr.commit_wip(&task_id, &format!("delegate {} checkpoint", res.provider))
     } else {
-        None
+        Ok(None)
     };
+    let wip_sha = match wip_res {
+        Ok(sha) => sha,
+        Err(err) => {
+            eprintln!("  warning [worktree]: checkpoint commit failed: {err}");
+            None
+        }
+    };
+
+    // Only record author_family when the run actually changed files or HEAD, so
+    // failed/timed-out/no-op runs cannot overwrite the real builder's family.
+    if worker_scope == WorkerScope::WorktreeWrite {
+        let made_changes = wip_sha.is_some()
+            || pre_snapshot.as_ref().is_some_and(|(pre_head, pre_status)| {
+                GitRunner::new(&wt.path).ok().is_some_and(|g| {
+                    g.head_sha().ok() != *pre_head
+                        || g.run_checked(&["status", "--porcelain=v1"]).ok() != *pre_status
+                })
+            });
+        if made_changes {
+            let model_for_family = if res.model.trim().is_empty() {
+                entry.model.trim()
+            } else {
+                res.model.trim()
+            };
+            let family = canonical_model_family(entry.kind, model_for_family);
+            if let Err(err) = bellhop_core::worktree::record_worktree_author(
+                &wt.path,
+                &res.provider,
+                model_for_family,
+                family,
+            ) {
+                eprintln!("  warning [worktree]: failed to record author metadata: {err}");
+            }
+        }
+    }
 
     if json {
         let payload = serde_json::json!({
@@ -411,7 +467,11 @@ pub fn cmd_delegate(
             res.signal
         );
         if let Some(wip) = wip_sha {
-            anstream::println!("  quota cooldown WIP commit saved: {wip}");
+            if is_cooldown {
+                anstream::println!("  quota cooldown WIP commit saved: {wip}");
+            } else {
+                anstream::println!("  worktree checkpoint commit saved: {wip}");
+            }
         }
         for warn in &res.sandbox_warnings {
             anstream::println!("  warning [sandbox]: {warn}");
@@ -441,10 +501,30 @@ pub fn cmd_review(
 ) -> Result<ExitCode> {
     let (_, loaded) = GlobalConfig::load_or_default(None)?;
     let cfg = effective_config_for_repo(loaded.config, Some(&repo))?;
-    let builder_family = builder_provider
-        .as_deref()
-        .and_then(|name| cfg.providers.get(name))
-        .map(|p| canonical_model_family(p.kind, &p.model));
+    let mut excluded_families: Vec<String> = GitRunner::discover(&repo)
+        .ok()
+        .and_then(|g| bellhop_core::worktree::read_worktree_meta(g.repo_root()))
+        .map(|meta| {
+            let mut fams = meta.contributing_families;
+            if let Some(last) = meta.author_family
+                && !fams.iter().any(|f| f == &last)
+            {
+                fams.push(last);
+            }
+            fams
+        })
+        .unwrap_or_default();
+
+    if let Some(name) = builder_provider.as_deref() {
+        let p = cfg.providers.get(name).ok_or_else(|| {
+            BellhopError::Config(format!("Unknown builder provider '{name}' in config.toml."))
+        })?;
+        let fam = canonical_model_family(p.kind, &p.model).to_string();
+        if !excluded_families.iter().any(|f| f == &fam) {
+            excluded_families.push(fam);
+        }
+    }
+    let excluded_refs: Vec<&str> = excluded_families.iter().map(String::as_str).collect();
 
     if dry_run {
         let bundle = build_blind_review_bundle(&repo, &base, spec.as_deref(), &VerifyOptions::default())?;
@@ -463,11 +543,11 @@ pub fn cmd_review(
         return Ok(ExitCode::SUCCESS);
     }
 
-    let res = run_blind_review_for_family(
+    let res = run_blind_review_for_families(
         &repo,
         &cfg,
         &base,
-        builder_family,
+        &excluded_refs,
         spec.as_deref(),
         &VerifyOptions::default(),
         timeout,
