@@ -10,7 +10,7 @@
 ## Try it in 10 seconds
 
 ```powershell
-cargo install --locked --git https://github.com/hansjio/bellhop --tag v0.3.1 bellhop-cli
+cargo install --locked --git https://github.com/hansjio/bellhop bellhop-cli
 bellhop-ai selftest     # proves it works on your machine
 bellhop-ai verify --rules-only --base <commit-before-the-AI-work>   # zero-config rule scan (no init/trust; skips tests)
 bellhop-ai verify --base <commit-before-the-AI-work>                # full gate + trusted test command
@@ -33,7 +33,7 @@ The first time in a repo, you can run `bellhop-ai verify --rules-only --base <sh
 ```yaml
 - uses: actions/checkout@v4
   with: { fetch-depth: 0 }
-- run: cargo install --locked --git https://github.com/hansjio/bellhop --tag v0.3.1 bellhop-cli
+- run: cargo install --locked --git https://github.com/hansjio/bellhop bellhop-cli
 - run: bellhop-ai verify --ci --rules-only   # or `bellhop-ai verify --ci` to also run tests
 ```
 
