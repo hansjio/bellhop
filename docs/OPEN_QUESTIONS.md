@@ -134,12 +134,12 @@
 
 > Consolidated from independent reviews by Gemini, Claude (Opus), and Codex (`gpt-6.3-astra`), ranked by adoption, CI/agent usability, and ecosystem leverage while keeping Bellhop's pure-Rust, zero-token deterministic core.
 
-1. **Rank 1 (Highest Impact — Adoption Unlock): Zero-config `verify --rules-only`**
+1. **Rank 1 (Shipped — PR `#58`): Zero-config `verify --rules-only`**
    - Scan Git diffs immediately with no `.bellhop.toml` or `trust` ceremony; require SHA-256 `trust` strictly before executing test commands, explicitly report incomplete verification, and stay safe on untrusted PRs.
-2. **Rank 2 (Highest Impact — CI & Zero-Rust Install): Reusable GitHub Action (`uses: hansjio/bellhop@v1`) + prebuilt binaries**
+2. **Rank 2 (Shipped — PR `#69`): Reusable GitHub Action (`uses: hansjio/bellhop@v1`) + prebuilt binaries**
    - Download prebuilt release archives in seconds instead of running `cargo install` on every CI job, run `verify --ci`, upload SARIF for inline PR diff annotations, and support auditing autonomous/bot-authored PRs.
-3. **Rank 3 (Highest Impact — Agent/Bot API): Versioned `verify --json` + JSON Schema + `bellhop-ai explain <rule_id>`**
-   - Provide a stable machine-readable contract (versioned schema, rule IDs, severity, evidence, exit codes, and remediation hints) so bots and orchestrators never scrape terminal prose.
+3. **Rank 3 (Shipped — PR `#71`): Versioned `verify --json` + JSON Schema + `bellhop-ai explain <rule_id>`**
+   - Provide a stable machine-readable contract (versioned Draft 2020-12 schema at `schemas/verify-report.v1.schema.json` / `verify --schema`, rule IDs, severity, evidence, exit codes, and remediation hints) so bots and orchestrators never scrape terminal prose.
 4. **Rank 4 (High Impact — Credibility & Proof): Catch-rate benchmarks + broader multi-repo FPR**
    - Pair the 0-token FPR check with injected-cheat catch-rate measurements (Wilson CI) and a wider multi-language repo corpus (per-rule counts + repo-level Clopper-Pearson bound).
 5. **Rank 5 (High Impact — Ecosystem Reach): JS/TS (`oxc`) then Go cheat rules + standard Git `pre-commit` hook**

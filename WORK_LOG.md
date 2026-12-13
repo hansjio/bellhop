@@ -180,3 +180,44 @@
 ## v0.3.1 Patch Release: Stealth Init, Worktree Sandbox Access, & Prebuilt Binaries (`verified_at: bb95539`)
 - **Summary:** Added `init --stealth` zero-footprint onboarding (`#53`), granted `worktree-write` sandbox access to git common-dir, venvs, and `node_modules/.bin` with blocked-tool warnings (`#54`), added the 3-OS prebuilt-binary release workflow with `SHA256SUMS.txt` (`#41`), retired the legacy v0 PowerShell kit (`#48`), and bumped the workspace version from `0.3.0` to `0.3.1`.
 - **Verification:** `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo check --workspace --locked`, and `bellhop-ai check-claims` queued for `chore/release-v0.3.1` PR.
+
+## v0.4.0 Ranks 1-3: Zero-Config --rules-only, Reusable CI Action, & Versioned verify --json + explain (`verified_at: 6433d6f`)
+- **Summary:** Added zero-config verify --rules-only (#58), hardened hooks/worktrees (#67), reusable GitHub Action + 5-target release workflow + SARIF (#69), and versioned verify --json + Draft 2020-12 JSON Schema + bellhop-ai explain (#71).
+- **Verification:** Not run in this digest call
+- **Commits:**
+  - `6433d6f feat(verify): add versioned verify --json contract, JSON Schema, and explain command (#71)`
+  - `df21677 feat(ci): add reusable GitHub Action and expand prebuilt release binaries (#69)`
+  - `2d66faa fix(hooks,worktree): harden Claude hook output, record author_family, and auto-checkpoint delegate edits (#67)`
+  - `96429b1 fix(codex): use persistent CODEX_HOME on Windows to avoid repeated UAC prompts (#62)`
+  - `5d8074d feat(verify): add zero-config --rules-only mode (#58)`
+  - `122c4db chore(coderabbit): switch to quiet on-demand reviews (#60)`
+  - `3233388 chore(release): prepare v0.3.1 (#56)`
+- **Files Touched:**
+  - `.coderabbit.yaml`
+  - `.github/workflows/ci.yml`
+  - `.github/workflows/release.yml`
+  - `Cargo.lock`
+  - `Cargo.toml`
+  - `README.md`
+  - `WORK_LOG.md`
+  - `action.yml`
+  - `crates/bellhop-cli/src/delegation.rs`
+  - `crates/bellhop-cli/src/hooks.rs`
+  - `crates/bellhop-cli/src/main.rs`
+  - `crates/bellhop-cli/tests/cli_smoke.rs`
+  - `crates/bellhop-core/src/doctor.rs`
+  - `crates/bellhop-core/src/hooks/mod.rs`
+  - `crates/bellhop-core/src/providers/cli_adapters.rs`
+  - `crates/bellhop-core/src/providers/codex_home.rs`
+  - `crates/bellhop-core/src/providers/mod.rs`
+  - `crates/bellhop-core/src/review.rs`
+  - `crates/bellhop-core/src/verify/checks.rs`
+  - `crates/bellhop-core/src/verify/fpr.rs`
+  - `crates/bellhop-core/src/verify/mod.rs`
+  - `crates/bellhop-core/src/verify/output.rs`
+  - `crates/bellhop-core/src/verify/rules.rs`
+  - `crates/bellhop-core/src/verify/schema.rs`
+  - `crates/bellhop-core/src/worktree.rs`
+  - `crates/bellhop-core/tests/verify_gate_regression.rs`
+  - `docs/OPEN_QUESTIONS.md`
+  - `schemas/verify-report.v1.schema.json`
