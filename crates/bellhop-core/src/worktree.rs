@@ -31,6 +31,8 @@ pub struct WorktreeMeta {
     pub last_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author_family: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contributing_families: Vec<String>,
 }
 
 /// Summary returned after creating or opening a worktree.
@@ -184,6 +186,7 @@ impl WorktreeManager {
             last_provider: None,
             last_model: None,
             author_family: None,
+            contributing_families: Vec::new(),
         };
         std::fs::write(
             bh_dir.join("meta.json"),
@@ -283,23 +286,33 @@ impl WorktreeManager {
     pub fn commit_wip(&self, task_id: &str, reason: &str) -> Result<Option<String>> {
         let wt_path = self.worktree_path(task_id)?;
         let wt_git = GitRunner::new(&wt_path)?;
+
+        // Unstage any already-staged secret or excluded paths so `git commit` never
+        // leaks secrets staged by a worker before `commit_wip` runs.
+        let cached = wt_git.run_checked(&["diff", "--cached", "--name-only"])?;
+        for line in cached.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            if is_wip_excluded_path(line) {
+                wt_git.run_checked(&["reset", "HEAD", "--", line])?;
+            }
+        }
+
         let entries = wt_git.status_porcelain_v2_z()?;
         let stageable: Vec<String> = entries
             .into_iter()
             .map(|e| e.path)
-            .filter(|p| {
-                !p.starts_with(".bellhop/")
-                    && !p.starts_with(".tmp/")
-                    && !crate::hooks::policy::is_secret_path(p)
-            })
+            .filter(|p| !is_wip_excluded_path(p))
             .collect();
-        if stageable.is_empty() {
+        if !stageable.is_empty() {
+            let mut add_args = vec!["add", "--"];
+            let refs: Vec<&str> = stageable.iter().map(String::as_str).collect();
+            add_args.extend(refs);
+            wt_git.run_checked(&add_args)?;
+        }
+
+        let staged_after = wt_git.run_checked(&["diff", "--cached", "--name-only"])?;
+        if staged_after.lines().all(|l| l.trim().is_empty()) {
             return Ok(None);
         }
-        let mut add_args = vec!["add", "--"];
-        let refs: Vec<&str> = stageable.iter().map(String::as_str).collect();
-        add_args.extend(refs);
-        wt_git.run_checked(&add_args)?;
 
         let msg = format!("wip(bellhop): {} ({})", validate_task_id(task_id)?, reason.trim());
         wt_git.run_checked(&["commit", "-m", &msg])?;
@@ -489,6 +502,16 @@ fn resolve_worktree_base(repo_root: &Path, cfg: &ProjectConfig) -> Result<PathBu
     Ok(repo_root.join(".bellhop").join("worktrees"))
 }
 
+fn is_wip_excluded_path(p: &str) -> bool {
+    let lower = p.replace('\\', "/").to_ascii_lowercase();
+    lower.starts_with(".bellhop/")
+        || lower.starts_with(".tmp/")
+        || lower.ends_with(".env")
+        || lower.contains("/.env")
+        || lower.starts_with(".env/")
+        || crate::hooks::policy::is_secret_path(p)
+}
+
 /// Read `<worktree>/.bellhop/meta.json` if present and valid.
 pub fn read_worktree_meta(wt_path: &Path) -> Option<WorktreeMeta> {
     let text = std::fs::read_to_string(wt_path.join(".bellhop").join("meta.json")).ok()?;
@@ -509,8 +532,16 @@ pub fn record_worktree_author(
     };
     meta.last_provider = (!provider.trim().is_empty()).then(|| provider.trim().to_string());
     meta.last_model = (!model.trim().is_empty()).then(|| model.trim().to_string());
-    meta.author_family =
-        (!author_family.trim().is_empty()).then(|| author_family.trim().to_string());
+    let trimmed_family = author_family.trim();
+    meta.author_family = (!trimmed_family.is_empty()).then(|| trimmed_family.to_string());
+    if !trimmed_family.is_empty()
+        && !meta
+            .contributing_families
+            .iter()
+            .any(|f| f == trimmed_family)
+    {
+        meta.contributing_families.push(trimmed_family.to_string());
+    }
     std::fs::write(&meta_path, serde_json::to_string_pretty(&meta).unwrap())?;
     Ok(())
 }
@@ -653,22 +684,36 @@ mod tests {
         let loaded = read_worktree_meta(&info.path).unwrap();
         assert_eq!(loaded.author_family, None);
 
-        // 2. record_worktree_author + read_worktree_meta round-trip.
+        // 2. record_worktree_author + read_worktree_meta round-trip & contributing_families.
         record_worktree_author(&info.path, "codex", "gpt-6-astra", "openai").unwrap();
+        record_worktree_author(&info.path, "agy", "gemini-4-hydrogen", "google").unwrap();
         let updated = read_worktree_meta(&info.path).unwrap();
-        assert_eq!(updated.last_provider.as_deref(), Some("codex"));
-        assert_eq!(updated.last_model.as_deref(), Some("gpt-6-astra"));
-        assert_eq!(updated.author_family.as_deref(), Some("openai"));
+        assert_eq!(updated.last_provider.as_deref(), Some("agy"));
+        assert_eq!(updated.last_model.as_deref(), Some("gemini-4-hydrogen"));
+        assert_eq!(updated.author_family.as_deref(), Some("google"));
+        assert_eq!(
+            updated.contributing_families,
+            vec!["openai".to_string(), "google".to_string()]
+        );
 
-        // 3. commit_wip commits normal edits while skipping .env.local / secret files.
+        // 3. commit_wip commits normal edits while skipping .env.local, prod.env, .env/token.txt,
+        //    and even unstages a pre-staged .env.local from the index.
         std::fs::write(info.path.join("work.txt"), "checkpoint me\n").unwrap();
         std::fs::write(info.path.join(".env.local"), "SECRET=123\n").unwrap();
+        std::fs::write(info.path.join("prod.env"), "SECRET=456\n").unwrap();
+        std::fs::create_dir_all(info.path.join(".env")).unwrap();
+        std::fs::write(info.path.join(".env").join("token.txt"), "TOKEN=789\n").unwrap();
+
+        let wt_git = GitRunner::new(&info.path).unwrap();
+        wt_git.run_checked(&["add", "-f", ".env.local"]).unwrap();
+
         let sha = mgr.commit_wip("T03", "delegate codex checkpoint").unwrap();
         assert!(sha.is_some());
 
-        let wt_git = GitRunner::new(&info.path).unwrap();
         let committed_files = wt_git.run_checked(&["show", "--name-only", "--format="]).unwrap();
         assert!(committed_files.contains("work.txt"));
         assert!(!committed_files.contains(".env.local"));
+        assert!(!committed_files.contains("prod.env"));
+        assert!(!committed_files.contains(".env/token.txt"));
     }
 }

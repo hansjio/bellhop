@@ -361,6 +361,17 @@ pub fn cmd_delegate(
         Vec::new()
     };
 
+    let pre_snapshot = if worker_scope == WorkerScope::WorktreeWrite {
+        GitRunner::new(&wt.path).ok().map(|g| {
+            (
+                g.head_sha().ok(),
+                g.run_checked(&["status", "--porcelain=v1"]).ok(),
+            )
+        })
+    } else {
+        None
+    };
+
     let req = ProviderRequest {
         prompt,
         scope: worker_scope,
@@ -384,23 +395,6 @@ pub fn cmd_delegate(
     ev.cooldown_hit = res.signal.starts_with("usage_limit_exceeded");
     let _ = append_history_event(None, &ev);
 
-    // Record author_family in worktree metadata and checkpoint uncommitted edits on
-    // quota cooldown or clean completion (for sandboxed workers that cannot write `.git`).
-    if worker_scope == WorkerScope::WorktreeWrite {
-        let model_for_family = if res.model.trim().is_empty() {
-            entry.model.trim()
-        } else {
-            res.model.trim()
-        };
-        let family = canonical_model_family(entry.kind, model_for_family);
-        let _ = bellhop_core::worktree::record_worktree_author(
-            &wt.path,
-            &res.provider,
-            model_for_family,
-            family,
-        );
-    }
-
     let is_cooldown = res.signal.starts_with("usage_limit_exceeded");
     let wip_sha = if is_cooldown {
         mgr.commit_wip(&task_id, "usage limit cooldown").ok().flatten()
@@ -411,6 +405,32 @@ pub fn cmd_delegate(
     } else {
         None
     };
+
+    // Only record author_family when the run actually changed files or HEAD, so
+    // failed/timed-out/no-op runs cannot overwrite the real builder's family.
+    if worker_scope == WorkerScope::WorktreeWrite {
+        let made_changes = wip_sha.is_some()
+            || pre_snapshot.as_ref().is_some_and(|(pre_head, pre_status)| {
+                GitRunner::new(&wt.path).ok().is_some_and(|g| {
+                    g.head_sha().ok() != *pre_head
+                        || g.run_checked(&["status", "--porcelain=v1"]).ok() != *pre_status
+                })
+            });
+        if made_changes {
+            let model_for_family = if res.model.trim().is_empty() {
+                entry.model.trim()
+            } else {
+                res.model.trim()
+            };
+            let family = canonical_model_family(entry.kind, model_for_family);
+            let _ = bellhop_core::worktree::record_worktree_author(
+                &wt.path,
+                &res.provider,
+                model_for_family,
+                family,
+            );
+        }
+    }
 
     if json {
         let payload = serde_json::json!({
