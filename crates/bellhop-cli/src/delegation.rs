@@ -436,12 +436,14 @@ pub fn cmd_delegate(
                 res.model.trim()
             };
             let family = canonical_model_family(entry.kind, model_for_family);
-            let _ = bellhop_core::worktree::record_worktree_author(
+            if let Err(err) = bellhop_core::worktree::record_worktree_author(
                 &wt.path,
                 &res.provider,
                 model_for_family,
                 family,
-            );
+            ) {
+                eprintln!("  warning [worktree]: failed to record author metadata: {err}");
+            }
         }
     }
 

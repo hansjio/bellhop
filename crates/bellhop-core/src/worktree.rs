@@ -289,24 +289,25 @@ impl WorktreeManager {
 
         // Unstage any already-staged secret or excluded paths so `git commit` never
         // leaks secrets staged by a worker before `commit_wip` runs.
-        let cached = wt_git.run_checked(&["diff", "--cached", "--name-only"])?;
-        for line in cached.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            if is_wip_excluded_path(line) {
-                wt_git.run_checked(&["reset", "HEAD", "--", line])?;
+        // Use `-z` NUL-delimited output so quoted non-ASCII/special paths cannot bypass filtering.
+        let cached = wt_git.run_checked(&["diff", "--cached", "--name-only", "-z"])?;
+        for path in cached.split('\0').filter(|l| !l.is_empty()) {
+            if is_wip_excluded_path(path) {
+                wt_git.run_checked(&["reset", "HEAD", "--", path])?;
             }
         }
 
-        let unstaged = wt_git.run_checked(&["diff", "--name-only"])?;
-        let untracked = wt_git.run_checked(&["ls-files", "--others", "--exclude-standard"])?;
+        let unstaged = wt_git.run_checked(&["diff", "--name-only", "-z"])?;
+        let untracked =
+            wt_git.run_checked(&["ls-files", "--others", "--exclude-standard", "-z"])?;
         let mut stageable = Vec::new();
-        for line in unstaged
-            .lines()
-            .chain(untracked.lines())
-            .map(str::trim)
+        for path in unstaged
+            .split('\0')
+            .chain(untracked.split('\0'))
             .filter(|l| !l.is_empty())
         {
-            if !is_wip_excluded_path(line) && !stageable.iter().any(|s| s == line) {
-                stageable.push(line.to_string());
+            if !is_wip_excluded_path(path) && !stageable.iter().any(|s| s == path) {
+                stageable.push(path.to_string());
             }
         }
         if !stageable.is_empty() {
@@ -316,8 +317,8 @@ impl WorktreeManager {
             wt_git.run_checked(&add_args)?;
         }
 
-        let staged_after = wt_git.run_checked(&["diff", "--cached", "--name-only"])?;
-        if staged_after.lines().all(|l| l.trim().is_empty()) {
+        let staged_after = wt_git.run_checked(&["diff", "--cached", "--name-only", "-z"])?;
+        if staged_after.split('\0').all(|l| l.is_empty()) {
             return Ok(None);
         }
 
