@@ -101,7 +101,7 @@ fn find_balanced_brace_body(scrubbed: &str, open_brace_idx: usize) -> Option<Ran
 
 fn testmain_calls_run(body: &str, param: &str) -> bool {
     let escaped = regex::escape(param);
-    let direct_run = Regex::new(&format!(r"\b{escaped}\s*\.\s*Run\s*\(")).unwrap();
+    let direct_run = Regex::new(&format!(r"(?:^|[^.\w]){escaped}\s*\.\s*Run\s*\(")).unwrap();
     direct_run.is_match(body)
 }
 

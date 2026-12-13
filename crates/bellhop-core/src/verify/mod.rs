@@ -305,14 +305,14 @@ fn verify_staged_inner(repo_path: &Path, opts: &VerifyOptions) -> Result<VerifyR
             "--cached",
             "--name-only",
             "-z",
-            "--diff-filter=ACMR",
+            "--diff-filter=ACMRT",
             "--no-renames",
         ],
         index_file.as_deref(),
     )?;
     if staged_content_out.status_code != 0 {
         return Err(BellhopError::Git(format!(
-            "git diff --cached --diff-filter=ACMR failed: {}",
+            "git diff --cached --diff-filter=ACMRT failed: {}",
             staged_content_out.stderr.trim()
         )));
     }

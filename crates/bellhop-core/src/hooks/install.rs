@@ -397,6 +397,42 @@ fn upsert_git_pre_commit_block(existing: &str, block: &str) -> Result<String> {
     Ok(out)
 }
 
+fn resolve_lexical_path(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push(comp);
+                }
+            }
+            _ => out.push(comp),
+        }
+    }
+    out
+}
+
+fn canonicalize_with_tail(path: &Path) -> PathBuf {
+    let mut cur = resolve_lexical_path(path);
+    let mut tail = Vec::new();
+    while !cur.exists() {
+        let Some(name) = cur.file_name() else {
+            return resolve_lexical_path(path);
+        };
+        tail.push(name.to_os_string());
+        if !cur.pop() {
+            return resolve_lexical_path(path);
+        }
+    }
+    let mut base = dunce::canonicalize(&cur).unwrap_or(cur);
+    for part in tail.into_iter().rev() {
+        base.push(part);
+    }
+    base
+}
+
 fn install_git_pre_commit_hook(
     scope: HookInstallScope,
     repo_root: Option<&Path>,
@@ -414,11 +450,26 @@ fn install_git_pre_commit_hook(
     let git = GitRunner::discover(root)?;
     let hook_rel = git.run_checked(&["rev-parse", "--git-path", "hooks/pre-commit"])?;
     let raw_hook_path = PathBuf::from(hook_rel.trim());
-    let hook_path = if raw_hook_path.is_absolute() {
+    let joined_hook_path = if raw_hook_path.is_absolute() {
         raw_hook_path
     } else {
         git.repo_root().join(raw_hook_path)
     };
+    let hook_path = canonicalize_with_tail(&joined_hook_path);
+    let allowed_roots: Vec<PathBuf> = [
+        Some(git.repo_root().to_path_buf()),
+        git.common_repo_root(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|p| dunce::canonicalize(&p).unwrap_or(p))
+    .collect();
+    if !allowed_roots.iter().any(|r| hook_path.starts_with(r)) {
+        return Err(BellhopError::Config(format!(
+            "Resolved Git hook path '{}' is outside this repository (custom core.hooksPath); refusing to modify external/global hooks in `--scope project`.",
+            hook_path.display()
+        )));
+    }
 
     let cmd = format_git_hook_command(bin_path);
     let block = format!("{GIT_HOOK_BEGIN}\n{cmd}\n{GIT_HOOK_END}\n");
