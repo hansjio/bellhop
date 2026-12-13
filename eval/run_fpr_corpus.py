@@ -14,9 +14,15 @@ from pathlib import Path
 
 DEFAULT_OSS_REPOS = [
     ("rust-clap", "https://github.com/clap-rs/clap.git"),
-    ("python-pytest", "https://github.com/pytest-dev/pytest.git"),
+    ("rust-ripgrep", "https://github.com/BurntSushi/ripgrep.git"),
+    ("rust-serde", "https://github.com/serde-rs/serde.git"),
+    ("python-click", "https://github.com/pallets/click.git"),
+    ("python-requests", "https://github.com/psf/requests.git"),
+    ("python-httpx", "https://github.com/encode/httpx.git"),
     ("ts-zod", "https://github.com/colinhacks/zod.git"),
+    ("ts-ky", "https://github.com/sindresorhus/ky.git"),
     ("go-cobra", "https://github.com/spf13/cobra.git"),
+    ("go-chi", "https://github.com/go-chi/chi.git"),
 ]
 
 
@@ -71,17 +77,50 @@ def clone_shallow_repos(target_dir: Path, per_repo_depth: int) -> list[Path]:
 
 
 def write_markdown_report(out_md: Path, report: dict) -> None:
+    repos_scanned = report["repos_scanned"]
+    repo_upper = report.get("repo_level_clopper_pearson_95_upper")
+    repos_fp = report.get("repos_with_false_positives", 0)
     lines = [
         "# Tier-1 Truth Gate 0-Token FPR Certification Report",
         "",
-        f"- **Repositories scanned:** {report['repos_scanned']}",
+        f"- **Repositories scanned:** {repos_scanned}",
         f"- **Clean commits checked ($N$):** {report['commits_checked']}",
         f"- **False positives ($k$):** {report['false_positives']}",
         f"- **Observed FPR ($k/N$):** {report['observed_fpr'] * 100:.4f}%",
-        f"- **95% Clopper-Pearson upper bound:** {report['clopper_pearson_95_upper'] * 100:.4f}%",
+        f"- **Commit-level 95% Clopper-Pearson upper bound:** {report['clopper_pearson_95_upper'] * 100:.4f}%",
         f"- **Certified <= 0.1%:** {'YES' if report['certified_le_0_1_pct'] else 'NO'}",
-        "",
     ]
+    if repo_upper is not None:
+        lines.append(
+            f"- **Repo-level 95% Clopper-Pearson upper bound:** {repo_upper * 100:.4f}% "
+            f"(repos with >=1 FP: {repos_fp}/{repos_scanned})"
+        )
+    if repos_scanned < 10:
+        lines.append(
+            f"- **Cluster note:** {repos_scanned} repo(s) cannot establish a tight cluster-adjusted bound; add more varied repos."
+        )
+    lines.append("")
+
+    if report.get("per_repo"):
+        lines.extend([
+            "## Per-Repository Breakdown",
+            "",
+            "| Repository | Commits | False Positives | Observed FPR |",
+            "|---|---|---|---|",
+        ])
+        for item in report["per_repo"]:
+            lines.append(
+                f"| `{item['repo_name']}` | {item['commits_checked']} | "
+                f"{item['false_positives']} | {item['observed_fpr'] * 100:.4f}% |"
+            )
+        lines.append("")
+
+    if report.get("rule_counts"):
+        lines.extend(["## Per-Rule False-Alarm Counts", ""])
+        for rule_id, count in report["rule_counts"].items():
+            lines.append(f"- `{rule_id}`: {count}")
+        lines.append("")
+
     if report.get("flagged_commits"):
         lines.append("## Flagged Commits")
         lines.append("")
@@ -106,9 +145,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--clone-oss",
         action="store_true",
-        help="Shallow-clone the default 4-language OSS corpus into a temp directory.",
+        help="Shallow-clone the default 10-repo 4-language OSS corpus into a temp directory.",
     )
     parser.add_argument("--limit", type=int, default=3500, help="Target total commits (default: 3500).")
+    parser.add_argument(
+        "--per-repo-limit",
+        type=int,
+        help="Optional per-repo commit cap (auto-balanced across repos when multiple repos are scanned).",
+    )
     parser.add_argument("--bellhop-bin", help="Path to bellhop-ai executable.")
     parser.add_argument("--out-json", type=Path, help="Optional path to write JSON report.")
     parser.add_argument("--out-md", type=Path, help="Optional path to write Markdown report.")
@@ -121,11 +165,16 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.dry_run:
         sample_upper = clopper_pearson_upper_95(args.limit, 0)
+        repo_count = len(args.repos) if args.repos else len(DEFAULT_OSS_REPOS)
+        repo_upper = clopper_pearson_upper_95(repo_count, 0)
         summary = {
             "dry_run": True,
             "target_commits": args.limit,
+            "per_repo_limit": args.per_repo_limit,
             "zero_fp_clopper_pearson_95_upper": sample_upper,
             "would_certify_le_0_1_pct": sample_upper <= 0.001,
+            "repo_count": repo_count,
+            "zero_fp_repo_level_clopper_pearson_95_upper": repo_upper,
             "default_oss_repos": [name for name, _ in DEFAULT_OSS_REPOS],
         }
         print(json.dumps(summary, indent=2))
@@ -142,6 +191,10 @@ def main(argv: list[str] | None = None) -> int:
         else:
             repo_paths = [Path(".").resolve()]
 
+        per_repo_limit = args.per_repo_limit
+        if per_repo_limit is None and len(repo_paths) > 1:
+            per_repo_limit = math.ceil(args.limit / len(repo_paths))
+
         cmd = resolve_bellhop_cmd(args.bellhop_bin) + [
             "fpr-check",
             *[str(p) for p in repo_paths],
@@ -149,6 +202,8 @@ def main(argv: list[str] | None = None) -> int:
             str(args.limit),
             "--json",
         ]
+        if per_repo_limit is not None:
+            cmd.extend(["--per-repo-limit", str(per_repo_limit)])
         proc = subprocess.run(cmd, capture_output=True, text=True, check=True)
         report = json.loads(proc.stdout)
 

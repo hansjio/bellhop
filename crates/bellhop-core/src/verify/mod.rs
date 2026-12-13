@@ -3,14 +3,21 @@
 //! Tier-1 Hard Blocks target `<= 0.1%` false-positive rate (exit code 2).
 //! Tier-2 Advisories inform human diff review without blocking alone.
 
+mod catch_rate;
 mod checks;
 mod fpr;
 mod output;
 mod rules;
 mod schema;
 
+pub use catch_rate::{
+    CatchRateReport, CatchRateScenarioResult, KnownGapProbe, RuleCatchRate,
+    run_catch_rate_benchmark, wilson_ci_95,
+};
+
 pub use fpr::{
-    FprCheckOptions, FprFlaggedCommit, FprReport, clopper_pearson_upper_95, run_fpr_corpus,
+    FprCheckOptions, FprFlaggedCommit, FprRepoSummary, FprReport, clopper_pearson_upper_95,
+    run_fpr_corpus,
 };
 pub use rules::{
     RULES, RuleSeverity, RuleSpec, RuleTier, all_rules, lookup_rule, suggest_similar_rules,

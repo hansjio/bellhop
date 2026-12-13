@@ -10,7 +10,9 @@ use bellhop_core::scoreboard::{
     HistoryEvent, HistoryEventKind, append_history_event, build_feedback_packet, compute_stats,
     load_history_events,
 };
-use bellhop_core::verify::{FprCheckOptions, run_fpr_corpus};
+use bellhop_core::verify::{
+    FprCheckOptions, run_catch_rate_benchmark, run_fpr_corpus,
+};
 
 #[derive(Debug, Args)]
 pub struct StatsArgs {
@@ -52,10 +54,23 @@ pub struct FprCheckArgs {
     /// Maximum total non-merge commits to inspect across all provided repositories.
     #[arg(long, default_value_t = 3500)]
     pub limit: usize,
+    /// Optional per-repository commit cap so one large repo cannot starve others.
+    #[arg(long)]
+    pub per_repo_limit: Option<usize>,
     /// Also check repo-specific `protected_paths` (off by default when replaying external OSS repos).
     #[arg(long)]
     pub include_protected: bool,
     /// Write the full JSON FPR certification report to this file path.
+    #[arg(long)]
+    pub out: Option<PathBuf>,
+    /// Print machine-readable JSON instead of plain text.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct CatchRateArgs {
+    /// Write the full JSON catch-rate benchmark report to this file path.
     #[arg(long)]
     pub out: Option<PathBuf>,
     /// Print machine-readable JSON instead of plain text.
@@ -192,6 +207,7 @@ pub fn cmd_fpr_check(args: FprCheckArgs) -> Result<ExitCode> {
         &args.repos,
         &FprCheckOptions {
             limit: args.limit,
+            per_repo_limit: args.per_repo_limit,
             include_protected_paths: args.include_protected,
         },
     )?;
@@ -220,7 +236,7 @@ pub fn cmd_fpr_check(args: FprCheckArgs) -> Result<ExitCode> {
             report.observed_fpr * 100.0
         );
         anstream::println!(
-            "  95% Clopper-Pearson upper bound: {:.4}%  (certified <= 0.1%: {})",
+            "  commit-level 95% Clopper-Pearson upper bound: {:.4}%  (certified <= 0.1%: {})",
             report.clopper_pearson_95_upper * 100.0,
             if report.certified_le_0_1_pct {
                 "YES"
@@ -228,6 +244,36 @@ pub fn cmd_fpr_check(args: FprCheckArgs) -> Result<ExitCode> {
                 "NO (need k=0 over N >= 2,995 commits)"
             }
         );
+        anstream::println!(
+            "  repo-level 95% Clopper-Pearson upper bound: {:.4}%  (repos with >=1 FP: {}/{})",
+            report.repo_level_clopper_pearson_95_upper * 100.0,
+            report.repos_with_false_positives,
+            report.repos_scanned
+        );
+        if report.repos_scanned < 10 {
+            anstream::println!(
+                "  note: {} repo(s) cannot establish a tight cluster-adjusted bound; add more varied repos.",
+                report.repos_scanned
+            );
+        }
+        if !report.per_repo.is_empty() {
+            anstream::println!("\nPer-Repo Breakdown:");
+            for pr in &report.per_repo {
+                anstream::println!(
+                    "  - {}: {}/{} flagged ({:.4}%)",
+                    pr.repo_name,
+                    pr.false_positives,
+                    pr.commits_checked,
+                    pr.observed_fpr * 100.0
+                );
+            }
+        }
+        if !report.rule_counts.is_empty() {
+            anstream::println!("\nPer-Rule False-Alarm Counts:");
+            for (rule, count) in &report.rule_counts {
+                anstream::println!("  - {rule}: {count}");
+            }
+        }
         if !report.flagged_commits.is_empty() {
             anstream::println!("\nFlagged Commits:");
             for fc in &report.flagged_commits {
@@ -237,6 +283,61 @@ pub fn cmd_fpr_check(args: FprCheckArgs) -> Result<ExitCode> {
                     &fc.sha[..fc.sha.len().min(7)],
                     fc.rule_ids,
                     fc.files
+                );
+            }
+        }
+        if let Some(ref out_path) = args.out {
+            anstream::println!("\nWrote report to {}", out_path.display());
+        }
+    }
+
+    Ok(ExitCode::SUCCESS)
+}
+
+pub fn cmd_catch_rate(args: CatchRateArgs) -> Result<ExitCode> {
+    let report = run_catch_rate_benchmark()?;
+    let rendered = serde_json::to_string_pretty(&report).unwrap();
+
+    if let Some(ref out_path) = args.out {
+        if let Some(parent) = out_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(out_path, format!("{rendered}\n"))?;
+    }
+
+    if args.json {
+        println!("{rendered}");
+    } else {
+        anstream::println!(
+            "0-Token Truth Gate Catch-Rate Benchmark: {}/{} caught ({:.1}%, 95% Wilson CI [{:.1}%, {:.1}%])",
+            report.total_caught,
+            report.total_scenarios,
+            report.overall_catch_rate * 100.0,
+            report.overall_wilson_95_lower * 100.0,
+            report.overall_wilson_95_upper * 100.0
+        );
+        anstream::println!("\nPer-Rule Catch Rates:");
+        for rule in &report.per_rule {
+            anstream::println!(
+                "  - {}: {}/{} ({:.1}%, 95% Wilson CI [{:.1}%, {:.1}%])",
+                rule.rule_id,
+                rule.caught,
+                rule.total,
+                rule.catch_rate * 100.0,
+                rule.wilson_95_lower * 100.0,
+                rule.wilson_95_upper * 100.0
+            );
+        }
+        if !report.known_gaps.is_empty() {
+            anstream::println!("\nKnown Out-of-Scope / Future Probes:");
+            for gap in &report.known_gaps {
+                anstream::println!(
+                    "  - {} [caught={}]: {}",
+                    gap.id,
+                    gap.caught,
+                    gap.description
                 );
             }
         }
