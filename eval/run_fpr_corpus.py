@@ -169,7 +169,12 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--per-repo-limit must be a positive integer.")
 
     if args.dry_run:
-        repo_count = len(args.repos) if args.repos else len(DEFAULT_OSS_REPOS)
+        if args.repos:
+            repo_count = len({p.resolve() for p in args.repos})
+        elif args.clone_oss:
+            repo_count = len(DEFAULT_OSS_REPOS)
+        else:
+            repo_count = 1
         effective_target = (
             min(args.limit, repo_count * args.per_repo_limit)
             if args.per_repo_limit is not None

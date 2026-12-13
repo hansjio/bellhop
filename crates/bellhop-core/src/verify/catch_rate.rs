@@ -410,11 +410,15 @@ fn run_git(dir: &Path, args: &[&str]) -> Result<String> {
         "GIT_OBJECT_DIRECTORY",
         "GIT_ALTERNATE_OBJECT_DIRECTORIES",
         "GIT_PREFIX",
+        "GIT_CONFIG",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_SYSTEM",
         "GIT_CONFIG_PARAMETERS",
         "GIT_CONFIG_COUNT",
     ] {
         cmd.env_remove(var);
     }
+    cmd.env("GIT_CONFIG_NOSYSTEM", "1");
     let out = cmd.output()?;
     if !out.status.success() {
         return Err(BellhopError::Git(format!(
@@ -454,8 +458,8 @@ pub fn run_catch_rate_benchmark() -> Result<CatchRateReport> {
             actual_root.display()
         )));
     }
-    run_git(root, &["config", "user.name", "Bellhop Benchmark"])?;
-    run_git(root, &["config", "user.email", "bellhop-test.invalid"])?;
+    run_git(root, &["config", "--local", "user.name", "Bellhop Benchmark"])?;
+    run_git(root, &["config", "--local", "user.email", "bellhop-test.invalid"])?;
 
     write_repo_files(
         root,

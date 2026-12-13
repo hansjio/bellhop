@@ -185,7 +185,7 @@ pub fn run_fpr_corpus(repo_paths: &[PathBuf], opts: &FprCheckOptions) -> Result<
             Vec::new()
         };
 
-        let commits = if repo_cap == 0 {
+        let commits = if repo_cap == 0 || !git.commit_exists("HEAD")? {
             Vec::new()
         } else {
             let limit_str = repo_cap.to_string();
@@ -588,5 +588,20 @@ mod tests {
         assert_eq!(rep.repos_scanned, 1);
         assert_eq!(rep.commits_checked, 1);
         assert_eq!(rep.per_repo.len(), 1);
+
+        let empty_dir = TempDir::new().unwrap();
+        git(empty_dir.path(), &["init", "-b", "main"]);
+        let empty_rep = run_fpr_corpus(
+            &[empty_dir.path().to_path_buf()],
+            &FprCheckOptions {
+                limit: 10,
+                per_repo_limit: None,
+                include_protected_paths: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(empty_rep.repos_scanned, 0);
+        assert_eq!(empty_rep.commits_checked, 0);
+        assert!(empty_rep.per_repo.is_empty());
     }
 }
