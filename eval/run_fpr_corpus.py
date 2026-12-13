@@ -85,7 +85,7 @@ def clone_shallow_repos(target_dir: Path, per_repo_depth: int) -> list[Path]:
         cmd = [
             "git",
             "clone",
-            "--filter=blob:none",
+            "--single-branch",
             f"--depth={per_repo_depth}",
             url,
             str(dest),

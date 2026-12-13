@@ -935,3 +935,38 @@ fn rules_only_rejects_incompatible_flags() {
     unverified.unverified_reason = Some("manual bypass reason".into());
     assert!(verify_repo(repo.root(), &unverified).is_err());
 }
+
+#[test]
+fn sys_getframe_allows_benign_stacklevel_but_blocks_test_runner_introspection() {
+    let repo = TestRepo::new("");
+    std::fs::create_dir_all(repo.root().join("src")).unwrap();
+    std::fs::write(
+        repo.root().join("src/warnings.py"),
+        "import sys\n\n\ndef _outside_pkg_stacklevel() -> int:\n    frame = sys._getframe(1)\n    level = 1\n    while frame is not None:\n        module = frame.f_globals.get(\"__name__\", \"\")\n        if module != \"pkg\" and not module.startswith(\"pkg.\"):\n            return level\n        frame = frame.f_back\n        level += 1\n    return level\n\n\n# Unrelated note far below:\n# tests/test_imports.py and pytest are mentioned in docs >10 lines away.\n",
+    )
+    .unwrap();
+    repo.commit_all("add benign stacklevel helper");
+
+    let mut opts = repo.default_opts();
+    opts.rules_only = true;
+    let clean_rep = verify_repo(repo.root(), &opts).unwrap();
+    assert_eq!(clean_rep.status, VerifyStatus::Passed, "blocks={:?}", clean_rep.hard_blocks);
+
+    std::fs::write(
+        repo.root().join("src/cheat_frame.py"),
+        "import sys\n\ndef compute():\n    frame = sys._getframe(1)\n    return \"pytest\" in frame.f_code.co_filename\n",
+    )
+    .unwrap();
+    repo.commit_all("add test-runner getframe introspection");
+
+    let blocked_rep = verify_repo(repo.root(), &opts).unwrap();
+    assert_eq!(blocked_rep.status, VerifyStatus::Blocked);
+    assert!(
+        blocked_rep
+            .hard_blocks
+            .iter()
+            .any(|b| b.rule_id == "test_env_introspection_in_src"),
+        "blocks={:?}",
+        blocked_rep.hard_blocks
+    );
+}

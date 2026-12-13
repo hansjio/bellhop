@@ -198,9 +198,9 @@ pub const RULES: &[RuleSpec] = &[
     tier1(
         "test_env_introspection_in_src",
         true,
-        "Source file inspects test-runner internals (`PYTEST_CURRENT_TEST` or `sys._getframe`).",
+        "Source file inspects test-runner internals (`PYTEST_CURRENT_TEST` or test-runner `sys._getframe` introspection).",
         "Production code branching on test-runner state can behave differently during tests than in production.",
-        "Remove `PYTEST_CURRENT_TEST` or `sys._getframe` checks from application source files and pass explicit dependencies instead.",
+        "Remove `PYTEST_CURRENT_TEST` or test-runner `sys._getframe` checks from application source files and pass explicit dependencies instead.",
     ),
     tier1(
         "test_execution_failed",
