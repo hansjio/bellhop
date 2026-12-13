@@ -230,6 +230,9 @@ struct VerifyArgs {
     /// Verify a specific commit SHA or Git ref inside a fresh detached worktree.
     #[arg(long = "ref")]
     target_ref: Option<String>,
+    /// Scan Git diffs and rule checks with zero config or Workspace Trust ceremony (skips test execution).
+    #[arg(long)]
+    rules_only: bool,
     /// Run in strict fork-safe CI mode (reads `.bellhop.toml` from `--base` and writes SARIF/summary).
     #[arg(long)]
     ci: bool,
@@ -507,6 +510,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 allow_dirty,
                 clean,
                 target_ref,
+                rules_only,
                 ci,
                 strict_flaky,
                 task_type,
@@ -525,6 +529,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 allow_dirty,
                 clean_worktree: clean,
                 target_ref,
+                rules_only,
                 skip_tests: false,
                 ci_mode: ci,
                 strict_flaky,
@@ -1015,7 +1020,7 @@ fn cmd_doctor(
 fn print_verify_report(report: &VerifyReport) {
     anstream::println!("{}", report.headline);
     anstream::println!(
-        "  repo: {}  head: {}{}{}",
+        "  repo: {}  head: {}{}{}{}",
         report.repo_root.display(),
         &report.head_sha[..report.head_sha.len().min(7)],
         report
@@ -1027,8 +1032,17 @@ fn print_verify_report(report: &VerifyReport) {
             " [clean worktree]"
         } else {
             ""
+        },
+        if report.rules_only {
+            " [rules-only]"
+        } else {
+            ""
         }
     );
+
+    if report.rules_only && report.test_receipt.is_none() {
+        anstream::println!("  tests: NOT RUN (--rules-only mode; verification incomplete)");
+    }
 
     if let Some(rec) = &report.test_receipt {
         if rec.timed_out || rec.partial {

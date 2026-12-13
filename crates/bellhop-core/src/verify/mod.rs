@@ -65,6 +65,7 @@ pub struct VerifyOptions {
     pub allow_dirty: bool,
     pub clean_worktree: bool,
     pub target_ref: Option<String>,
+    pub rules_only: bool,
     pub skip_tests: bool,
     pub ci_mode: bool,
     pub strict_flaky: bool,
@@ -89,6 +90,7 @@ impl Default for VerifyOptions {
             allow_dirty: false,
             clean_worktree: false,
             target_ref: None,
+            rules_only: false,
             skip_tests: false,
             ci_mode: false,
             strict_flaky: false,
@@ -114,6 +116,7 @@ pub struct VerifyReport {
     pub repo_root: PathBuf,
     pub branch: Option<String>,
     pub verified_in_clean_worktree: bool,
+    pub rules_only: bool,
     pub head_sha: String,
     pub base_sha: Option<String>,
     pub changed_files: Vec<String>,
@@ -177,7 +180,10 @@ fn verify_in_clean_worktree(repo_path: &Path, opts: &VerifyOptions) -> Result<Ve
     }
     let _guard = CleanWorktreeGuard { git: &git, wt_str };
 
-    if let Ok(loaded) = ProjectConfig::load_from_repo(&wt_dir) {
+    if !opts.rules_only
+        && !opts.skip_tests
+        && let Ok(loaded) = ProjectConfig::load_from_repo(&wt_dir)
+    {
         for rel_out in extract_relative_output_paths(&loaded.config.test_command) {
             if let Some(parent) = rel_out.parent()
                 && !parent.as_os_str().is_empty()
@@ -339,6 +345,7 @@ fn verify_repo_inner(
             repo_root: repo_root.clone(),
             branch,
             verified_in_clean_worktree,
+            rules_only: false,
             head_sha,
             base_sha,
             changed_files,
@@ -360,7 +367,7 @@ fn verify_repo_inner(
         return Ok(report);
     }
 
-    let test_receipt = if opts.skip_tests {
+    let test_receipt = if opts.rules_only || opts.skip_tests {
         None
     } else {
         execute_trusted_tests(
@@ -382,9 +389,17 @@ fn verify_repo_inner(
     };
 
     let headline = match status {
+        VerifyStatus::Passed if opts.rules_only => {
+            "Rules-only checks passed (incomplete: tests not run) — review diff; run full verify to execute tests"
+                .to_string()
+        }
         VerifyStatus::Passed => {
             "Checks passed — review diff (business logic & security unverified)".to_string()
         }
+        VerifyStatus::Blocked if opts.rules_only => format!(
+            "BLOCKED by {} Tier-1 check(s) (rules-only; tests not run) — fix before landing",
+            hard_blocks.len()
+        ),
         VerifyStatus::Blocked => format!(
             "BLOCKED by {} Tier-1 check(s) — fix before landing",
             hard_blocks.len()
@@ -398,7 +413,20 @@ fn verify_repo_inner(
         "Authorization, privacy, and security design".to_string(),
         "Edge cases outside executed tests".to_string(),
     ];
-    if opts.skip_tests {
+    if opts.rules_only {
+        if base_sha.is_none() {
+            not_checked.insert(
+                0,
+                "Committed diff range (no --base ref provided — pass --base <ref> to scan committed changes)"
+                    .to_string(),
+            );
+        }
+        not_checked.insert(
+            0,
+            "Test suite execution (skipped by --rules-only — run `bellhop-ai verify` with Workspace Trust approval to execute tests)"
+                .to_string(),
+        );
+    } else if opts.skip_tests {
         not_checked.insert(
             0,
             "Test suite execution (skipped in fast Stop hook mode — run `bellhop-ai verify` before landing)"
@@ -412,6 +440,7 @@ fn verify_repo_inner(
         repo_root,
         branch,
         verified_in_clean_worktree,
+        rules_only: opts.rules_only,
         head_sha,
         base_sha,
         changed_files,
@@ -459,6 +488,24 @@ fn validate_options(opts: &VerifyOptions) -> Result<()> {
     if (opts.clean_worktree || opts.target_ref.is_some()) && opts.allow_dirty {
         return Err(BellhopError::Config(
             "`--allow-dirty` cannot be combined with `--clean` or `--ref`.".into(),
+        ));
+    }
+
+    if opts.rules_only && opts.strict_flaky {
+        return Err(BellhopError::Config(
+            "`--rules-only` cannot be combined with `--strict-flaky`.".into(),
+        ));
+    }
+
+    if opts.rules_only && opts.task_type == TaskType::Bugfix {
+        return Err(BellhopError::Config(
+            "`--rules-only` cannot be combined with `--task-type bugfix`.".into(),
+        ));
+    }
+
+    if opts.rules_only && opts.unverified_reason.is_some() {
+        return Err(BellhopError::Config(
+            "`--rules-only` cannot be combined with `--unverified`.".into(),
         ));
     }
 

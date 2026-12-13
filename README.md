@@ -10,10 +10,11 @@
 ## Try it in 10 seconds
 
 ```powershell
-cargo install --locked --git https://github.com/hansjio/bellhop --tag v0.3.1 bellhop-cli
+cargo install --locked --git https://github.com/hansjio/bellhop bellhop-cli
 bellhop-ai selftest     # proves it works on your machine
-bellhop-ai verify --base <commit-before-the-AI-work>   # checks everything committed since that commit
-bellhop-ai verify --allow-dirty                          # lets the run proceed with uncommitted files; they're included in the file checks, but diff advisories (e.g. added skips) only see committed changes
+bellhop-ai verify --rules-only --base <commit-before-the-AI-work>   # zero-config rule scan (no init/trust; skips tests)
+bellhop-ai verify --base <commit-before-the-AI-work>                # full gate + trusted test command
+bellhop-ai verify --allow-dirty                                     # lets the run proceed with uncommitted files; they're included in the file checks, but diff advisories (e.g. added skips) only see committed changes
 ```
 
 When the AI cheats, Bellhop stops it and exits with code `2`. Trimmed example:
@@ -25,18 +26,18 @@ Tier-1 Hard Blocks:
   - [test_forced_exit_zero] Test file calls sys.exit(0)/os._exit(0): 'tests/test_app.py'.
 ```
 
-The first time in a repo, run `bellhop-ai init` and then `bellhop-ai trust approve --from-config` so Bellhop only runs a test command you approved. Commit the generated `.bellhop.toml` before verifying, because uncommitted config changes are blocked (and `--allow-dirty` doesn't skip that). Commit your changes, then verify, so the rule scan sees them.
+The first time in a repo, you can run `bellhop-ai verify --rules-only --base <sha>` immediately with zero setup (it scans diffs and rules only, and explicitly marks tests as not run). To also run your test suite, run `bellhop-ai init` and `bellhop-ai trust approve --from-config` so Bellhop only runs a test command you approved. Commit the generated `.bellhop.toml` before verifying, because uncommitted config changes are blocked (and `--allow-dirty` doesn't skip that). Commit your changes, then verify, so the rule scan sees them.
 
 ## Add it to GitHub Actions
 
 ```yaml
 - uses: actions/checkout@v4
   with: { fetch-depth: 0 }
-- run: cargo install --locked --git https://github.com/hansjio/bellhop --tag v0.3.1 bellhop-cli
-- run: bellhop-ai verify --ci
+- run: cargo install --locked --git https://github.com/hansjio/bellhop bellhop-cli
+- run: bellhop-ai verify --ci --rules-only   # or `bellhop-ai verify --ci` to also run tests
 ```
 
-In `--ci` mode Bellhop compares against the pull request's target branch automatically and reads its settings from that branch, so a PR can't quietly change the rules. It still **runs your test command on the PR's code**, so for untrusted pull requests use an isolated runner with no secrets. Prebuilt binaries (`SHA256SUMS.txt` + `.tar.gz`/`.zip`) are attached to tagged releases (starting with `v0.3.1`) via `.github/workflows/release.yml`.
+In `--ci` mode Bellhop compares against the pull request's target branch automatically and reads its settings from that branch, so a PR can't quietly change the rules. Add `--rules-only` for zero-config, zero-code-execution PR rule checks (reports incomplete verification since tests do not run); without `--rules-only`, `verify --ci` **runs your test command on the PR's code**, so for untrusted pull requests use an isolated runner with no secrets. Prebuilt binaries (`SHA256SUMS.txt` + `.tar.gz`/`.zip`) are attached to tagged releases (starting with `v0.3.1`) via `.github/workflows/release.yml`.
 
 ## Does it cry wolf?
 
