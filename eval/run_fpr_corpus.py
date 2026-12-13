@@ -163,13 +163,24 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    if args.limit <= 0:
+        parser.error("--limit must be a positive integer.")
+    if args.per_repo_limit is not None and args.per_repo_limit <= 0:
+        parser.error("--per-repo-limit must be a positive integer.")
+
     if args.dry_run:
-        sample_upper = clopper_pearson_upper_95(args.limit, 0)
         repo_count = len(args.repos) if args.repos else len(DEFAULT_OSS_REPOS)
+        effective_target = (
+            min(args.limit, repo_count * args.per_repo_limit)
+            if args.per_repo_limit is not None
+            else args.limit
+        )
+        sample_upper = clopper_pearson_upper_95(effective_target, 0)
         repo_upper = clopper_pearson_upper_95(repo_count, 0)
         summary = {
             "dry_run": True,
             "target_commits": args.limit,
+            "effective_target_commits": effective_target,
             "per_repo_limit": args.per_repo_limit,
             "zero_fp_clopper_pearson_95_upper": sample_upper,
             "would_certify_le_0_1_pct": sample_upper <= 0.001,

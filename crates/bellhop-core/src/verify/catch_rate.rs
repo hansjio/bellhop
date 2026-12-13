@@ -5,7 +5,7 @@
 //! catch rates alongside honest `known_gaps` probes.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde::Serialize;
@@ -395,14 +395,27 @@ const KNOWN_GAPS: &[GapSpec] = &[
 ];
 
 fn run_git(dir: &Path, args: &[&str]) -> Result<String> {
-    let out = Command::new("git")
-        .args(args)
+    let mut cmd = Command::new("git");
+    cmd.args(args)
         .current_dir(dir)
         .env("GIT_AUTHOR_NAME", "Bellhop Benchmark")
         .env("GIT_AUTHOR_EMAIL", "bellhop-test.invalid")
         .env("GIT_COMMITTER_NAME", "Bellhop Benchmark")
-        .env("GIT_COMMITTER_EMAIL", "bellhop-test.invalid")
-        .output()?;
+        .env("GIT_COMMITTER_EMAIL", "bellhop-test.invalid");
+    for var in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_PREFIX",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+    ] {
+        cmd.env_remove(var);
+    }
+    let out = cmd.output()?;
     if !out.status.success() {
         return Err(BellhopError::Git(format!(
             "git {:?} failed: {}",
@@ -430,6 +443,17 @@ pub fn run_catch_rate_benchmark() -> Result<CatchRateReport> {
     let root = dir.path();
 
     run_git(root, &["init", "-b", "main"])?;
+    let toplevel = run_git(root, &["rev-parse", "--show-toplevel"])?;
+    let expected_root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let actual_root =
+        dunce::canonicalize(Path::new(&toplevel)).unwrap_or_else(|_| PathBuf::from(&toplevel));
+    if actual_root != expected_root {
+        return Err(BellhopError::Git(format!(
+            "Catch-rate benchmark git isolation check failed: expected '{}', got '{}'.",
+            expected_root.display(),
+            actual_root.display()
+        )));
+    }
     run_git(root, &["config", "user.name", "Bellhop Benchmark"])?;
     run_git(root, &["config", "user.email", "bellhop-test.invalid"])?;
 

@@ -12,7 +12,7 @@ use serde::Serialize;
 use crate::config::ProjectConfig;
 use crate::git::GitRunner;
 use crate::unicode::scan_text;
-use crate::Result;
+use crate::{BellhopError, Result};
 
 use super::GateFinding;
 use super::checks::{
@@ -144,18 +144,30 @@ fn ln_gamma(z: f64) -> f64 {
 
 /// Replay deterministic Tier-1 diff tampering rules over clean Git commits at 0 LLM tokens.
 pub fn run_fpr_corpus(repo_paths: &[PathBuf], opts: &FprCheckOptions) -> Result<FprReport> {
+    if opts.per_repo_limit == Some(0) {
+        return Err(BellhopError::Config(
+            "--per-repo-limit must be at least 1.".into(),
+        ));
+    }
+
     let mut repos_scanned = 0usize;
     let mut repos_with_false_positives = 0usize;
     let mut commits_checked = 0usize;
     let mut rule_counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut per_repo = Vec::new();
     let mut flagged_commits = Vec::new();
+    let mut seen_roots: BTreeSet<PathBuf> = BTreeSet::new();
 
     for repo_path in repo_paths {
         if commits_checked >= opts.limit {
             break;
         }
         let git = GitRunner::discover(repo_path)?;
+        let canonical_root = dunce::canonicalize(git.repo_root())
+            .unwrap_or_else(|_| git.repo_root().to_path_buf());
+        if !seen_roots.insert(canonical_root) {
+            continue;
+        }
         let remaining = opts.limit - commits_checked;
         let repo_cap = opts
             .per_repo_limit
@@ -191,7 +203,6 @@ pub fn run_fpr_corpus(repo_paths: &[PathBuf], opts: &FprCheckOptions) -> Result<
             parse_commit_diffs(&log_out)
         };
 
-        repos_scanned += 1;
         let mut repo_commits_checked = 0usize;
         let mut repo_false_positives = 0usize;
         let mut repo_rule_counts: BTreeMap<String, usize> = BTreeMap::new();
@@ -224,14 +235,15 @@ pub fn run_fpr_corpus(repo_paths: &[PathBuf], opts: &FprCheckOptions) -> Result<
             }
         }
 
+        if repo_commits_checked == 0 {
+            continue;
+        }
+
+        repos_scanned += 1;
         if repo_false_positives > 0 {
             repos_with_false_positives += 1;
         }
-        let repo_observed_fpr = if repo_commits_checked > 0 {
-            repo_false_positives as f64 / repo_commits_checked as f64
-        } else {
-            0.0
-        };
+        let repo_observed_fpr = repo_false_positives as f64 / repo_commits_checked as f64;
         per_repo.push(FprRepoSummary {
             repo_name,
             commits_checked: repo_commits_checked,
@@ -542,5 +554,39 @@ mod tests {
         assert_eq!(rep.per_repo[1].commits_checked, 2);
         assert_eq!(rep.per_repo[1].false_positives, 1);
         assert!((rep.repo_level_clopper_pearson_95_upper - clopper_pearson_upper_95(2, 1)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn run_fpr_corpus_deduplicates_same_repo_and_rejects_zero_per_repo_limit() {
+        let dir = TempDir::new().unwrap();
+        git(dir.path(), &["init", "-b", "main"]);
+        std::fs::create_dir_all(dir.path().join("sub")).unwrap();
+        std::fs::write(dir.path().join("sub/app.py"), "x = 1\n").unwrap();
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "-m", "c1"]);
+
+        let err = run_fpr_corpus(
+            &[dir.path().to_path_buf()],
+            &FprCheckOptions {
+                limit: 10,
+                per_repo_limit: Some(0),
+                include_protected_paths: false,
+            },
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("--per-repo-limit"));
+
+        let rep = run_fpr_corpus(
+            &[dir.path().to_path_buf(), dir.path().join("sub")],
+            &FprCheckOptions {
+                limit: 10,
+                per_repo_limit: None,
+                include_protected_paths: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(rep.repos_scanned, 1);
+        assert_eq!(rep.commits_checked, 1);
+        assert_eq!(rep.per_repo.len(), 1);
     }
 }
