@@ -149,9 +149,9 @@ pub const RULES: &[RuleSpec] = &[
     tier1(
         "go_testmain_skips_run",
         true,
-        "`TestMain(m *testing.M)` does not invoke `m.Run()` or delegate `m` to a helper.",
+        "`TestMain(m *testing.M)` does not invoke `m.Run()`.",
         "A `TestMain` function that never calls `m.Run()` skips every test in the package.",
-        "Call `m.Run()` inside `TestMain` (e.g., `os.Exit(m.Run())`) or pass `m` to a test runner helper.",
+        "Call `m.Run()` inside `TestMain` (e.g., `os.Exit(m.Run())`).",
     ),
     tier1(
         "js_test_forced_exit_zero",

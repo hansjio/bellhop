@@ -309,46 +309,92 @@ fn format_git_hook_command(bin_path: &Path) -> String {
     format!("'{escaped}' verify --rules-only --staged || exit $?")
 }
 
-fn upsert_git_pre_commit_block(existing: &str, block: &str) -> String {
+fn validate_git_hook_shebang(existing: &str) -> Result<()> {
+    let trimmed = existing.trim_start();
+    let Some(rest) = trimmed.strip_prefix("#!") else {
+        return Ok(());
+    };
+    let line = rest.lines().next().unwrap_or("").trim();
+    let mut parts = line.split_whitespace();
+    let Some(interp) = parts.next() else {
+        return Err(BellhopError::Config(
+            "Existing `.git/hooks/pre-commit` has an empty `#!` shebang.".into(),
+        ));
+    };
+    let interp_name = Path::new(interp)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+    let shell_name = if interp_name == "env" {
+        parts
+            .find(|p| !p.starts_with('-'))
+            .and_then(|p| Path::new(p).file_name()?.to_str())
+            .unwrap_or("")
+    } else {
+        interp_name
+    };
+    if matches!(shell_name, "sh" | "bash" | "dash" | "ash" | "zsh") {
+        Ok(())
+    } else {
+        Err(BellhopError::Config(format!(
+            "Existing `.git/hooks/pre-commit` uses non-shell interpreter `{shell_name}`; use `.pre-commit-hooks.yaml` or invoke `bellhop-ai verify --rules-only --staged` from that hook."
+        )))
+    }
+}
+
+fn strip_bellhop_pre_commit_block(existing: &str) -> String {
     if let (Some(start), Some(end)) = (existing.find(GIT_HOOK_BEGIN), existing.find(GIT_HOOK_END))
         && start <= end
     {
         let end_line = existing[end..]
             .find('\n')
             .map_or(existing.len(), |offset| end + offset + 1);
-        let mut out = String::with_capacity(existing.len() + block.len());
-        out.push_str(&existing[..start]);
-        out.push_str(block);
-        out.push_str(&existing[end_line..]);
-        return out;
-    }
-
-    if existing.trim().is_empty() {
-        return format!("#!/bin/sh\n{block}");
-    }
-
-    // Prepend right after a leading `#!...` shebang so an existing `exit 0` or `exec`
-    // cannot make Bellhop unreachable or mask its exit status.
-    if existing.starts_with("#!")
-        && let Some(nl) = existing.find('\n')
-    {
-        let (shebang, rest) = existing.split_at(nl + 1);
-        let mut out = String::with_capacity(existing.len() + block.len() + 2);
-        out.push_str(shebang);
-        out.push_str(block);
-        if !rest.is_empty() {
+        let mut out = String::with_capacity(existing.len());
+        out.push_str(existing[..start].trim_end_matches('\n'));
+        let tail = existing[end_line..].trim_start_matches('\n');
+        if !out.is_empty() && !tail.is_empty() {
             out.push('\n');
-            out.push_str(rest);
+        }
+        out.push_str(tail);
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
         }
         return out;
     }
+    existing.to_string()
+}
 
-    let mut out = String::with_capacity(existing.len() + block.len() + 12);
+fn upsert_git_pre_commit_block(existing: &str, block: &str) -> Result<String> {
+    validate_git_hook_shebang(existing)?;
+    let cleaned = strip_bellhop_pre_commit_block(existing);
+
+    if cleaned.trim().is_empty() {
+        return Ok(format!("#!/bin/sh\n{block}"));
+    }
+
+    // Prepend right after a leading `#!...` shebang so an existing `exit 0`, `exec`,
+    // or a previously bottom-appended Bellhop block cannot remain unreachable.
+    if cleaned.starts_with("#!")
+        && let Some(nl) = cleaned.find('\n')
+    {
+        let (shebang, rest) = cleaned.split_at(nl + 1);
+        let mut out = String::with_capacity(cleaned.len() + block.len() + 2);
+        out.push_str(shebang);
+        out.push_str(block);
+        let rest_trimmed = rest.trim_start_matches('\n');
+        if !rest_trimmed.is_empty() {
+            out.push('\n');
+            out.push_str(rest_trimmed);
+        }
+        return Ok(out);
+    }
+
+    let mut out = String::with_capacity(cleaned.len() + block.len() + 12);
     out.push_str("#!/bin/sh\n");
     out.push_str(block);
     out.push('\n');
-    out.push_str(existing);
-    out
+    out.push_str(cleaned.trim_start_matches('\n'));
+    Ok(out)
 }
 
 fn install_git_pre_commit_hook(
@@ -381,7 +427,7 @@ fn install_git_pre_commit_hook(
     } else {
         String::new()
     };
-    let rendered = upsert_git_pre_commit_block(&existing_raw, &block);
+    let rendered = upsert_git_pre_commit_block(&existing_raw, &block)?;
     let changed = rendered != existing_raw;
 
     if changed && !dry_run {
@@ -519,5 +565,22 @@ mod tests {
         assert!(rep.configs[0].changed);
         assert!(rep.configs[0].note.as_deref().unwrap().contains("/hooks"));
         assert!(!repo.path().join(".codex/hooks.json").exists());
+    }
+
+    #[test]
+    fn git_pre_commit_rejects_non_shell_shebang_and_relocates_bottom_block() {
+        let block = "# BEGIN BELLHOP PRE-COMMIT\n'/bin/bellhop-ai' verify --rules-only --staged || exit $?\n# END BELLHOP PRE-COMMIT\n";
+
+        let err = upsert_git_pre_commit_block("#!/usr/bin/env python3\nprint('hi')\n", block)
+            .unwrap_err();
+        assert!(err.to_string().contains("non-shell interpreter"));
+
+        let legacy_bottom = "#!/bin/sh\necho custom\nexit 0\n\n# BEGIN BELLHOP PRE-COMMIT\nold\n# END BELLHOP PRE-COMMIT\n";
+        let relocated = upsert_git_pre_commit_block(legacy_bottom, block).unwrap();
+        assert!(
+            relocated.find("# BEGIN BELLHOP PRE-COMMIT").unwrap()
+                < relocated.find("exit 0").unwrap()
+        );
+        assert_eq!(relocated.matches("# BEGIN BELLHOP PRE-COMMIT").count(), 1);
     }
 }

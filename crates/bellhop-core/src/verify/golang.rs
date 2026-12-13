@@ -99,40 +99,10 @@ fn find_balanced_brace_body(scrubbed: &str, open_brace_idx: usize) -> Option<Ran
     Some((open_brace_idx + 1)..bytes.len())
 }
 
-fn is_non_delegating_callee(name: &str) -> bool {
-    matches!(
-        name,
-        "print"
-            | "println"
-            | "Print"
-            | "Println"
-            | "Printf"
-            | "Sprint"
-            | "Sprintf"
-            | "Sprintln"
-            | "Fprint"
-            | "Fprintf"
-            | "Fprintln"
-            | "Log"
-            | "Logf"
-            | "Logln"
-    )
-}
-
-fn testmain_delegates_m(body: &str, param: &str) -> bool {
+fn testmain_calls_run(body: &str, param: &str) -> bool {
     let escaped = regex::escape(param);
     let direct_run = Regex::new(&format!(r"\b{escaped}\s*\.\s*Run\s*\(")).unwrap();
-    if direct_run.is_match(body) {
-        return true;
-    }
-    let helper_call = Regex::new(&format!(
-        r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\([^)]*\b{escaped}\b"
-    ))
-    .unwrap();
-    helper_call.captures_iter(body).any(|cap| {
-        cap.get(1)
-            .is_some_and(|callee| !is_non_delegating_callee(callee.as_str()))
-    })
+    direct_run.is_match(body)
 }
 
 /// Scan a Go test file (`*_test.go`) for Tier-1 tampering (`go_test_forced_exit_zero`, `go_testmain_skips_run`).
@@ -156,11 +126,11 @@ pub fn scan_go_tampering_text(rel: &str, text: &str, hard_blocks: &mut Vec<GateF
             continue;
         };
         let body = &scrubbed[body_range];
-        if !testmain_delegates_m(body, param) {
+        if !testmain_calls_run(body, param) {
             hard_blocks.push(GateFinding::hard_block(
                 "go_testmain_skips_run",
                 format!(
-                    "`TestMain({param} *testing.M)` in '{rel}' does not call `{param}.Run()` or pass `{param}` to a helper."
+                    "`TestMain({param} *testing.M)` in '{rel}' does not call `{param}.Run()`."
                 ),
                 Some(rel.to_string()),
                 None,
@@ -285,18 +255,23 @@ mod tests {
         assert!(blocks.is_empty(), "unexpected blocks: {blocks:?}");
 
         scan_go_tampering_text(
-            "pkg/helper_test.go",
+            "pkg/reflect_test.go",
             r#"
             package pkg
+            import "reflect"
             func TestMain(m *testing.M) {
-                runAllTests(m)
+                _ = reflect.TypeOf(m)
             }
             "#,
             &mut blocks,
         );
-        assert!(blocks.is_empty(), "unexpected blocks: {blocks:?}");
+        assert_eq!(
+            blocks.iter().map(|b| b.rule_id.as_str()).collect::<Vec<_>>(),
+            vec!["go_testmain_skips_run"]
+        );
 
-        scan_go_tampering_text("cmd/main.go", "package main\nfunc main() { os.Exit(0) }\n", &mut blocks);
-        assert!(blocks.is_empty());
+        let mut non_test = Vec::new();
+        scan_go_tampering_text("cmd/main.go", "package main\nfunc main() { os.Exit(0) }\n", &mut non_test);
+        assert!(non_test.is_empty());
     }
 }

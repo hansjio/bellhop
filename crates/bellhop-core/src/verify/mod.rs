@@ -250,7 +250,14 @@ fn verify_staged_inner(repo_path: &Path, opts: &VerifyOptions) -> Result<VerifyR
         "UNBORN".to_string()
     };
     let branch = git.current_branch()?;
-    let loaded_cfg = ProjectConfig::load_from_repo(&repo_root)?;
+    let loaded_cfg = if has_head {
+        load_config_for_gate(&git, &repo_root, Some("HEAD"), true)?
+    } else {
+        crate::config::LoadedProjectConfig {
+            config: ProjectConfig::default(),
+            warnings: Vec::new(),
+        }
+    };
     let cfg = loaded_cfg.config;
 
     let mut hard_blocks = Vec::new();
