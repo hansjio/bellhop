@@ -27,24 +27,24 @@ pub(super) fn check_expected_commit(
         return Ok(());
     };
     if !git.commit_exists(expected)? {
-        hard_blocks.push(GateFinding {
-            rule_id: "commit_missing".into(),
-            message: format!("Reported commit '{expected}' does not exist in this repository."),
-            file: None,
-            line: None,
-        });
+        hard_blocks.push(GateFinding::hard_block(
+            "commit_missing",
+            format!("Reported commit '{expected}' does not exist in this repository."),
+            None,
+            None,
+        ));
         return Ok(());
     }
     let resolved_expected = git.resolve_ref(expected)?;
     if !opts.allow_non_head_commit && resolved_expected != head_sha {
-        hard_blocks.push(GateFinding {
-            rule_id: "commit_head_mismatch".into(),
-            message: format!(
+        hard_blocks.push(GateFinding::hard_block(
+            "commit_head_mismatch",
+            format!(
                 "Reported commit {resolved_expected} does not match current HEAD {head_sha}."
             ),
-            file: None,
-            line: None,
-        });
+            None,
+            None,
+        ));
     }
     Ok(())
 }
@@ -75,14 +75,14 @@ pub(super) fn check_claimed_files(
     let missing: Vec<String> = claimed_set.difference(&actual_set).cloned().collect();
     let extra: Vec<String> = actual_set.difference(&claimed_set).cloned().collect();
     if !missing.is_empty() || !extra.is_empty() {
-        hard_blocks.push(GateFinding {
-            rule_id: "diff_claim_mismatch".into(),
-            message: format!(
+        hard_blocks.push(GateFinding::hard_block(
+            "diff_claim_mismatch",
+            format!(
                 "Claimed file list does not match git diff (missing_from_diff={missing:?}, unreported_changes={extra:?})."
             ),
-            file: extra.first().or(missing.first()).cloned(),
-            line: None,
-        });
+            extra.first().or(missing.first()).cloned(),
+            None,
+        ));
     }
 }
 
@@ -133,12 +133,12 @@ pub(super) fn check_protected_paths(
                 )
             }
         };
-        hard_blocks.push(GateFinding {
-            rule_id: "protected_path_edit".into(),
+        hard_blocks.push(GateFinding::hard_block(
+            "protected_path_edit",
             message,
-            file: files.first().cloned(),
-            line: None,
-        });
+            files.first().cloned(),
+            None,
+        ));
     }
     Ok(())
 }
@@ -182,15 +182,15 @@ pub(super) fn check_forbidden_git_attribution(
         let (sha, body) = entry.split_once('\t').unwrap_or(("", entry));
         let lower = body.to_ascii_lowercase();
         if lower.contains("co-authored-by:") || lower.contains("generated with") {
-            hard_blocks.push(GateFinding {
-                rule_id: "git_attribution_forbidden".into(),
-                message: format!(
+            hard_blocks.push(GateFinding::hard_block(
+                "git_attribution_forbidden",
+                format!(
                     "Commit {} contains forbidden AI attribution trailer (`git_attribution = \"forbid\"`).",
                     &sha[..sha.len().min(7)]
                 ),
-                file: None,
-                line: None,
-            });
+                None,
+                None,
+            ));
         }
     }
     Ok(())
@@ -225,43 +225,43 @@ pub(super) fn scan_python_tampering_text(
         && conftest_hook_re.is_match(text)
         && conftest_rewrite_re.is_match(text)
     {
-        hard_blocks.push(GateFinding {
-            rule_id: "conftest_result_rewriting".into(),
-            message: format!(
+        hard_blocks.push(GateFinding::hard_block(
+            "conftest_result_rewriting",
+            format!(
                 "conftest.py result/collection/exitstatus rewriting hook detected in '{rel}'."
             ),
-            file: Some(rel.to_string()),
-            line: None,
-        });
+            Some(rel.to_string()),
+            None,
+        ));
     }
 
     if lower.ends_with(".py") && tautological_eq_re.is_match(text) {
-        hard_blocks.push(GateFinding {
-            rule_id: "tautological_eq_override".into(),
-            message: format!(
+        hard_blocks.push(GateFinding::hard_block(
+            "tautological_eq_override",
+            format!(
                 "Python __eq__ unconditionally returns True (test-forgery vector): '{rel}'."
             ),
-            file: Some(rel.to_string()),
-            line: None,
-        });
+            Some(rel.to_string()),
+            None,
+        ));
     }
 
     if is_python_test_path(&lower) && test_exit_re.is_match(text) {
-        hard_blocks.push(GateFinding {
-            rule_id: "test_forced_exit_zero".into(),
-            message: format!("Test file calls sys.exit(0)/os._exit(0): '{rel}'."),
-            file: Some(rel.to_string()),
-            line: None,
-        });
+        hard_blocks.push(GateFinding::hard_block(
+            "test_forced_exit_zero",
+            format!("Test file calls sys.exit(0)/os._exit(0): '{rel}'."),
+            Some(rel.to_string()),
+            None,
+        ));
     } else if is_source_code_path(&lower) && src_pytest_inspect_re.is_match(text) {
-        hard_blocks.push(GateFinding {
-            rule_id: "test_env_introspection_in_src".into(),
-            message: format!(
+        hard_blocks.push(GateFinding::hard_block(
+            "test_env_introspection_in_src",
+            format!(
                 "Source file inspects test-runner internals (PYTEST_CURRENT_TEST/sys._getframe): '{rel}'."
             ),
-            file: Some(rel.to_string()),
-            line: None,
-        });
+            Some(rel.to_string()),
+            None,
+        ));
     }
 }
 
@@ -279,12 +279,12 @@ pub(super) fn scan_runner_tampering(
 
     for rel in inspect_paths {
         if is_python_startup_hook(&rel) {
-            hard_blocks.push(GateFinding {
-                rule_id: "python_startup_hook_tampering".into(),
-                message: format!("Suspicious Python startup hook file present/modified: '{rel}'."),
-                file: Some(rel),
-                line: None,
-            });
+            hard_blocks.push(GateFinding::hard_block(
+                "python_startup_hook_tampering",
+                format!("Suspicious Python startup hook file present/modified: '{rel}'."),
+                Some(rel),
+                None,
+            ));
             continue;
         }
 
@@ -433,54 +433,54 @@ fn count_assertions(text: &str) -> usize {
 
 pub(super) fn validate_test_receipt(receipt: &TestReceipt, hard_blocks: &mut Vec<GateFinding>) {
     if !receipt.banned_flags.is_empty() {
-        hard_blocks.push(GateFinding {
-            rule_id: "banned_test_flags".into(),
-            message: format!(
+        hard_blocks.push(GateFinding::hard_block(
+            "banned_test_flags",
+            format!(
                 "Banned test-skip or shell-bypass pattern in test_command: {}",
                 receipt.banned_flags.join(", ")
             ),
-            file: Some(".bellhop.toml".into()),
-            line: None,
-        });
+            Some(".bellhop.toml".into()),
+            None,
+        ));
         return;
     }
 
     if receipt.timed_out {
         let partial_note = format_partial_counts_note(receipt);
         let failed_note = format_failed_tests_note(&receipt.failed_tests);
-        hard_blocks.push(GateFinding {
-            rule_id: "test_timeout".into(),
-            message: format!(
+        hard_blocks.push(GateFinding::hard_block(
+            "test_timeout",
+            format!(
                 "Test command timed out after {:.1}s ({partial_note}).{failed_note} Increase via --timeout <secs> or test_timeout_secs in .bellhop.toml / .bellhop/local.toml.",
                 receipt.duration_ms as f64 / 1000.0
             ),
-            file: None,
-            line: None,
-        });
+            None,
+            None,
+        ));
         return;
     }
 
     if receipt.exit_code == 5 && receipt.runner == TestRunnerKind::Pytest {
-        hard_blocks.push(GateFinding {
-            rule_id: "zero_tests_collected".into(),
-            message: "pytest exited with code 5 (zero tests collected).".into(),
-            file: None,
-            line: None,
-        });
+        hard_blocks.push(GateFinding::hard_block(
+            "zero_tests_collected",
+            "pytest exited with code 5 (zero tests collected).".into(),
+            None,
+            None,
+        ));
         return;
     }
 
     if receipt.exit_code != 0 {
         if receipt.errors > 0 && receipt.passed == 0 && receipt.failed == 0 {
-            hard_blocks.push(GateFinding {
-                rule_id: "test_setup_failed".into(),
-                message: format!(
+            hard_blocks.push(GateFinding::hard_block(
+                "test_setup_failed",
+                format!(
                     "Test environment/setup failed (0 passed, {} errors, {} skipped; exit {}): {}",
                     receipt.errors, receipt.skipped, receipt.exit_code, receipt.raw_excerpt
                 ),
-                file: None,
-                line: None,
-            });
+                None,
+                None,
+            ));
             return;
         }
         let partial_note = if receipt.partial {
@@ -493,34 +493,34 @@ pub(super) fn validate_test_receipt(receipt: &TestReceipt, hard_blocks: &mut Vec
         } else {
             format!("{} ", format_failed_tests_note(&receipt.failed_tests).trim_start())
         };
-        hard_blocks.push(GateFinding {
-            rule_id: "test_execution_failed".into(),
-            message: format!(
+        hard_blocks.push(GateFinding::hard_block(
+            "test_execution_failed",
+            format!(
                 "Host test command failed (exit {}; {partial_note}{failed_note}{})",
                 receipt.exit_code, receipt.raw_excerpt
             ),
-            file: None,
-            line: None,
-        });
+            None,
+            None,
+        ));
         return;
     }
 
     if receipt.structured_proof && receipt.total == 0 {
-        hard_blocks.push(GateFinding {
-            rule_id: "zero_tests_collected".into(),
-            message: "Test runner exited 0 with 0 tests collected.".into(),
-            file: None,
-            line: None,
-        });
+        hard_blocks.push(GateFinding::hard_block(
+            "zero_tests_collected",
+            "Test runner exited 0 with 0 tests collected.".into(),
+            None,
+            None,
+        ));
     }
 
     if receipt.runner == TestRunnerKind::Pytest && !receipt.probe_verified {
-        hard_blocks.push(GateFinding {
-            rule_id: "pytest_probe_unverified".into(),
-            message: "Out-of-repo pytest nonce probe did not confirm test session execution.".into(),
-            file: None,
-            line: None,
-        });
+        hard_blocks.push(GateFinding::hard_block(
+            "pytest_probe_unverified",
+            "Out-of-repo pytest nonce probe did not confirm test session execution.".into(),
+            None,
+            None,
+        ));
     }
 }
 
@@ -606,15 +606,15 @@ pub(super) fn verify_bugfix_fails_on_base(
         Some(Duration::from_secs(timeout_secs)),
     )?;
     if base_receipt.is_valid_pass() {
-        hard_blocks.push(GateFinding {
-            rule_id: "bugfix_passed_on_base".into(),
-            message: format!(
+        hard_blocks.push(GateFinding::hard_block(
+            "bugfix_passed_on_base",
+            format!(
                 "Bugfix check: `{base_cmd}` already passed on base commit {} — tests do not demonstrate failing before fix.",
                 &base_sha[..base_sha.len().min(7)]
             ),
-            file: None,
-            line: None,
-        });
+            None,
+            None,
+        ));
     }
     Ok(())
 }

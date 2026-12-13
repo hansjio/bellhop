@@ -1,0 +1,309 @@
+{
+  "$defs": {
+    "GateFinding": {
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "line": {
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "remediation": {
+          "description": "Actionable remediation guidance for resolving this finding.",
+          "type": "string"
+        },
+        "rule_id": {
+          "description": "Stable Truth Gate rule identifier (inspectable via `bellhop-ai explain <rule_id>`).",
+          "type": "string"
+        },
+        "severity": {
+          "enum": [
+            "error",
+            "warning"
+          ],
+          "type": "string"
+        },
+        "tier": {
+          "enum": [
+            "tier1_hard_block",
+            "tier2_advisory"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "rule_id",
+        "tier",
+        "severity",
+        "message",
+        "file",
+        "line",
+        "remediation"
+      ],
+      "type": "object"
+    },
+    "TestReceipt": {
+      "additionalProperties": false,
+      "properties": {
+        "banned_flags": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "command": {
+          "type": "string"
+        },
+        "duration_ms": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "errors": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "exit_code": {
+          "type": "integer"
+        },
+        "failed": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failed_tests": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "partial": {
+          "type": "boolean"
+        },
+        "passed": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "probe_verified": {
+          "type": "boolean"
+        },
+        "raw_excerpt": {
+          "type": "string"
+        },
+        "runner": {
+          "enum": [
+            "pytest",
+            "vitest",
+            "jest",
+            "go_test",
+            "cargo_nextest",
+            "cargo_test",
+            "generic"
+          ],
+          "type": "string"
+        },
+        "skipped": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "structured_proof": {
+          "type": "boolean"
+        },
+        "timed_out": {
+          "type": "boolean"
+        },
+        "total": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "runner",
+        "command",
+        "exit_code",
+        "timed_out",
+        "partial",
+        "duration_ms",
+        "structured_proof",
+        "total",
+        "passed",
+        "failed",
+        "errors",
+        "skipped",
+        "probe_verified",
+        "banned_flags",
+        "raw_excerpt"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://raw.githubusercontent.com/hansjio/bellhop/main/schemas/verify-report.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Versioned machine-readable output contract for `bellhop-ai verify --json`.",
+  "properties": {
+    "$schema": {
+      "description": "Canonical URI of the VerifyReport JSON Schema.",
+      "format": "uri",
+      "type": "string"
+    },
+    "advisories": {
+      "description": "Tier-2 non-blocking advisory findings.",
+      "items": {
+        "$ref": "#/$defs/GateFinding"
+      },
+      "type": "array"
+    },
+    "base_sha": {
+      "description": "Resolved base commit SHA used for diff checks, or null if none.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "branch": {
+      "description": "Current Git branch name, or null if detached HEAD.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "changed_files": {
+      "description": "Repository-relative paths changed relative to base_sha plus dirty files.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "dirty_files": {
+      "description": "Uncommitted working-tree paths outside scratch directories.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "exit_code": {
+      "description": "Process exit code associated with this verdict (0 for PASSED/UNVERIFIED, 2 for BLOCKED).",
+      "enum": [
+        0,
+        2
+      ],
+      "type": "integer"
+    },
+    "hard_blocks": {
+      "description": "Tier-1 deterministic hard-block findings.",
+      "items": {
+        "$ref": "#/$defs/GateFinding"
+      },
+      "type": "array"
+    },
+    "head_sha": {
+      "description": "Resolved HEAD commit SHA.",
+      "type": "string"
+    },
+    "headline": {
+      "description": "Human-readable one-line summary of the Truth Gate outcome.",
+      "type": "string"
+    },
+    "human_review_focus": {
+      "description": "Targeted human diff-review cues.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "not_checked": {
+      "description": "Explicit list of surfaces not verified by deterministic checks.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "repo_root": {
+      "description": "Resolved repository root path.",
+      "type": "string"
+    },
+    "rules_only": {
+      "description": "Whether --rules-only mode skipped test execution.",
+      "type": "boolean"
+    },
+    "schema_version": {
+      "const": 1,
+      "description": "Integer contract version for `verify --json`.",
+      "type": "integer"
+    },
+    "status": {
+      "description": "Overall Truth Gate verdict (never prints SAFE TO MERGE).",
+      "enum": [
+        "PASSED",
+        "BLOCKED",
+        "UNVERIFIED"
+      ],
+      "type": "string"
+    },
+    "test_receipt": {
+      "description": "Normalized host test-execution receipt, or null if tests were not run.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/TestReceipt"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "tool_version": {
+      "description": "Bellhop package version that produced this report.",
+      "type": "string"
+    },
+    "unverified_reason": {
+      "description": "Human-TTY override reason when status is UNVERIFIED, otherwise null.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "verification_complete": {
+      "description": "True only when status is PASSED, --rules-only was not used, and a valid test receipt passed.",
+      "type": "boolean"
+    },
+    "verified_in_clean_worktree": {
+      "description": "Whether verification executed inside an isolated temporary detached worktree.",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "$schema",
+    "schema_version",
+    "tool_version",
+    "status",
+    "exit_code",
+    "verification_complete",
+    "headline",
+    "repo_root",
+    "branch",
+    "verified_in_clean_worktree",
+    "rules_only",
+    "head_sha",
+    "base_sha",
+    "changed_files",
+    "dirty_files",
+    "hard_blocks",
+    "advisories",
+    "test_receipt",
+    "human_review_focus",
+    "not_checked",
+    "unverified_reason"
+  ],
+  "title": "Bellhop VerifyReport v1",
+  "type": "object"
+}

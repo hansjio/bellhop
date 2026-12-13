@@ -7,7 +7,7 @@ use std::path::Path;
 
 use crate::Result;
 
-use super::{GateFinding, VerifyReport};
+use super::{GateFinding, VerifyReport, lookup_rule};
 
 pub(super) fn build_human_review_focus(
     changed_files: &[String],
@@ -180,12 +180,23 @@ pub fn build_sarif_json(report: &VerifyReport) -> serde_json::Value {
 
     let rules: Vec<serde_json::Value> = rules_map
         .into_iter()
-        .map(|(id, (level, desc))| {
-            serde_json::json!({
+        .map(|(id, (level, fallback_desc))| {
+            let spec = lookup_rule(id);
+            let short_desc = spec.map(|s| s.summary.to_string()).unwrap_or(fallback_desc);
+            let mut obj = serde_json::json!({
                 "id": id,
-                "shortDescription": { "text": desc },
+                "shortDescription": { "text": short_desc },
                 "defaultConfiguration": { "level": level },
-            })
+            });
+            if let Some(spec) = spec
+                && let Some(map) = obj.as_object_mut()
+            {
+                map.insert(
+                    "help".to_string(),
+                    serde_json::json!({ "text": spec.remediation }),
+                );
+            }
+            obj
         })
         .collect();
 
@@ -291,11 +302,16 @@ mod tests {
 
     #[test]
     fn sarif_output_includes_driver_metadata_deduped_rules_posix_uris_and_valid_lines() {
+        use super::super::{VERIFY_JSON_SCHEMA_ID, VERIFY_JSON_SCHEMA_VERSION, VerifyStatus};
         use std::path::PathBuf;
-        use super::super::VerifyStatus;
 
         let report = VerifyReport {
+            schema: VERIFY_JSON_SCHEMA_ID.to_string(),
+            schema_version: VERIFY_JSON_SCHEMA_VERSION,
+            tool_version: env!("CARGO_PKG_VERSION").to_string(),
             status: VerifyStatus::Blocked,
+            exit_code: 2,
+            verification_complete: false,
             headline: "BLOCKED".into(),
             repo_root: PathBuf::from("."),
             branch: Some("main".into()),
@@ -306,25 +322,25 @@ mod tests {
             changed_files: vec![],
             dirty_files: vec![],
             hard_blocks: vec![
-                GateFinding {
-                    rule_id: "test_forced_exit_zero".into(),
-                    message: "exit 0 in test A".into(),
-                    file: Some(r".\tests\test_a.py".into()),
-                    line: Some(0),
-                },
-                GateFinding {
-                    rule_id: "test_forced_exit_zero".into(),
-                    message: "exit 0 in test B".into(),
-                    file: Some("./tests/test_b.py".into()),
-                    line: Some(12),
-                },
+                GateFinding::hard_block(
+                    "test_forced_exit_zero",
+                    "exit 0 in test A".into(),
+                    Some(r".\tests\test_a.py".into()),
+                    Some(0),
+                ),
+                GateFinding::hard_block(
+                    "test_forced_exit_zero",
+                    "exit 0 in test B".into(),
+                    Some("./tests/test_b.py".into()),
+                    Some(12),
+                ),
             ],
-            advisories: vec![GateFinding {
-                rule_id: "added_skip_or_ignore".into(),
-                message: "skip added".into(),
-                file: Some("".into()),
-                line: None,
-            }],
+            advisories: vec![GateFinding::advisory(
+                "test_skip_added",
+                "skip added".into(),
+                Some("".into()),
+                None,
+            )],
             test_receipt: None,
             human_review_focus: vec![],
             not_checked: vec![],
@@ -339,10 +355,11 @@ mod tests {
 
         let rules = driver["rules"].as_array().expect("rules array");
         assert_eq!(rules.len(), 2);
-        assert_eq!(rules[0]["id"], "added_skip_or_ignore");
-        assert_eq!(rules[0]["defaultConfiguration"]["level"], "warning");
-        assert_eq!(rules[1]["id"], "test_forced_exit_zero");
-        assert_eq!(rules[1]["defaultConfiguration"]["level"], "error");
+        assert_eq!(rules[0]["id"], "test_forced_exit_zero");
+        assert_eq!(rules[0]["defaultConfiguration"]["level"], "error");
+        assert!(rules[0]["help"]["text"].as_str().is_some_and(|s| !s.is_empty()));
+        assert_eq!(rules[1]["id"], "test_skip_added");
+        assert_eq!(rules[1]["defaultConfiguration"]["level"], "warning");
 
         let results = sarif["runs"][0]["results"].as_array().expect("results array");
         assert_eq!(results.len(), 3);

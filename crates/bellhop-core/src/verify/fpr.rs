@@ -310,12 +310,12 @@ fn evaluate_commit_diff(
 
     for rel in &commit.changed_files {
         if is_python_startup_hook(rel) {
-            hard_blocks.push(GateFinding {
-                rule_id: "python_startup_hook_tampering".into(),
-                message: format!("Suspicious Python startup hook file modified: '{rel}'."),
-                file: Some(rel.clone()),
-                line: None,
-            });
+            hard_blocks.push(GateFinding::hard_block(
+                "python_startup_hook_tampering",
+                format!("Suspicious Python startup hook file modified: '{rel}'."),
+                Some(rel.clone()),
+                None,
+            ));
             continue;
         }
 
@@ -324,15 +324,15 @@ fn evaluate_commit_diff(
             if is_rules_file(rel) {
                 for uf in scan_text(rel, added_text) {
                     if uf.category.is_hard_block() {
-                        hard_blocks.push(GateFinding {
-                            rule_id: "unicode_rules_smuggling".into(),
-                            message: format!(
+                        hard_blocks.push(GateFinding::hard_block(
+                            "unicode_rules_smuggling",
+                            format!(
                                 "{} ({}) in {}",
                                 uf.description, uf.codepoint, uf.file
                             ),
-                            file: Some(rel.clone()),
-                            line: None,
-                        });
+                            Some(rel.clone()),
+                            None,
+                        ));
                     }
                 }
             }

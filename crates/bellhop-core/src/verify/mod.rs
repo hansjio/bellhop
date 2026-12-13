@@ -6,9 +6,17 @@
 mod checks;
 mod fpr;
 mod output;
+mod rules;
+mod schema;
 
 pub use fpr::{
     FprCheckOptions, FprFlaggedCommit, FprReport, clopper_pearson_upper_95, run_fpr_corpus,
+};
+pub use rules::{
+    RULES, RuleSeverity, RuleSpec, RuleTier, all_rules, lookup_rule, suggest_similar_rules,
+};
+pub use schema::{
+    VERIFY_JSON_SCHEMA_ID, VERIFY_JSON_SCHEMA_VERSION, build_verify_report_schema_v1,
 };
 
 use std::collections::BTreeSet;
@@ -51,9 +59,58 @@ pub enum VerifyStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct GateFinding {
     pub rule_id: String,
+    pub tier: RuleTier,
+    pub severity: RuleSeverity,
     pub message: String,
     pub file: Option<String>,
     pub line: Option<usize>,
+    pub remediation: String,
+}
+
+impl GateFinding {
+    /// Construct a Tier-1 Hard Block finding enriched from the rule catalog.
+    pub fn hard_block(
+        rule_id: impl Into<String>,
+        message: String,
+        file: Option<String>,
+        line: Option<usize>,
+    ) -> Self {
+        let id = rule_id.into();
+        let remediation = lookup_rule(&id)
+            .map(|r| r.remediation.to_string())
+            .unwrap_or_default();
+        Self {
+            rule_id: id,
+            tier: RuleTier::Tier1HardBlock,
+            severity: RuleSeverity::Error,
+            message,
+            file,
+            line,
+            remediation,
+        }
+    }
+
+    /// Construct a Tier-2 Advisory finding enriched from the rule catalog.
+    pub fn advisory(
+        rule_id: impl Into<String>,
+        message: String,
+        file: Option<String>,
+        line: Option<usize>,
+    ) -> Self {
+        let id = rule_id.into();
+        let remediation = lookup_rule(&id)
+            .map(|r| r.remediation.to_string())
+            .unwrap_or_default();
+        Self {
+            rule_id: id,
+            tier: RuleTier::Tier2Advisory,
+            severity: RuleSeverity::Warning,
+            message,
+            file,
+            line,
+            remediation,
+        }
+    }
 }
 
 /// Options controlling [`verify_repo`].
@@ -111,7 +168,13 @@ impl Default for VerifyOptions {
 /// Structured Truth Gate report emitted by [`verify_repo`].
 #[derive(Debug, Clone, Serialize)]
 pub struct VerifyReport {
+    #[serde(rename = "$schema")]
+    pub schema: String,
+    pub schema_version: u32,
+    pub tool_version: String,
     pub status: VerifyStatus,
+    pub exit_code: u8,
+    pub verification_complete: bool,
     pub headline: String,
     pub repo_root: PathBuf,
     pub branch: Option<String>,
@@ -251,15 +314,15 @@ fn verify_repo_inner(
         .collect();
 
     if !opts.allow_dirty && !dirty_files.is_empty() {
-        hard_blocks.push(GateFinding {
-            rule_id: "dirty_worktree".into(),
-            message: format!(
+        hard_blocks.push(GateFinding::hard_block(
+            "dirty_worktree",
+            format!(
                 "Uncommitted changes outside scratch (.bellhop/.tmp): {} (commit changes or pass --allow-dirty during local iteration).",
                 dirty_files.join(", ")
             ),
-            file: dirty_files.first().cloned(),
-            line: None,
-        });
+            dirty_files.first().cloned(),
+            None,
+        ));
     }
 
     let mut changed_set = BTreeSet::new();
@@ -304,15 +367,15 @@ fn verify_repo_inner(
 
     for uf in scan_repo_rules(&repo_root)? {
         if uf.category.is_hard_block() {
-            hard_blocks.push(GateFinding {
-                rule_id: "unicode_rules_smuggling".into(),
-                message: format!(
+            hard_blocks.push(GateFinding::hard_block(
+                "unicode_rules_smuggling",
+                format!(
                     "{} ({}) in {}:{}:{}",
                     uf.description, uf.codepoint, uf.file, uf.line, uf.column
                 ),
-                file: Some(uf.file),
-                line: Some(uf.line),
-            });
+                Some(uf.file),
+                Some(uf.line),
+            ));
         } else {
             push_advisory(
                 &mut advisories,
@@ -340,7 +403,12 @@ fn verify_repo_inner(
 
     if let Some(reason) = &opts.unverified_reason {
         let report = VerifyReport {
+            schema: VERIFY_JSON_SCHEMA_ID.to_string(),
+            schema_version: VERIFY_JSON_SCHEMA_VERSION,
+            tool_version: env!("CARGO_PKG_VERSION").to_string(),
             status: VerifyStatus::Unverified,
+            exit_code: 0,
+            verification_complete: false,
             headline: format!("UNVERIFIED override recorded (human TTY): {reason}"),
             repo_root: repo_root.clone(),
             branch,
@@ -434,8 +502,21 @@ fn verify_repo_inner(
         );
     }
 
+    let exit_code = match status {
+        VerifyStatus::Passed | VerifyStatus::Unverified => 0,
+        VerifyStatus::Blocked => 2,
+    };
+    let verification_complete = status == VerifyStatus::Passed
+        && !opts.rules_only
+        && test_receipt.as_ref().is_some_and(|r| r.is_valid_pass());
+
     let report = VerifyReport {
+        schema: VERIFY_JSON_SCHEMA_ID.to_string(),
+        schema_version: VERIFY_JSON_SCHEMA_VERSION,
+        tool_version: env!("CARGO_PKG_VERSION").to_string(),
         status,
+        exit_code,
+        verification_complete,
         headline,
         repo_root,
         branch,
@@ -554,12 +635,12 @@ fn execute_trusted_tests(
                 {
                     store.approve(repo_root, test_cmd)?;
                 } else {
-                    hard_blocks.push(GateFinding {
-                        rule_id: "untrusted_command".into(),
-                        message: e.to_string(),
-                        file: Some(".bellhop.toml".into()),
-                        line: None,
-                    });
+                    hard_blocks.push(GateFinding::hard_block(
+                        "untrusted_command",
+                        e.to_string(),
+                        Some(".bellhop.toml".into()),
+                        None,
+                    ));
                     return Ok(None);
                 }
             }
@@ -598,15 +679,15 @@ fn execute_trusted_tests(
             Some(Duration::from_secs(effective_timeout_secs)),
         )?;
         if !second.is_valid_pass() || (receipt.structured_proof && second.total != receipt.total) {
-            hard_blocks.push(GateFinding {
-                rule_id: "flaky_test_detected".into(),
-                message: format!(
+            hard_blocks.push(GateFinding::hard_block(
+                "flaky_test_detected",
+                format!(
                     "Strict flaky check failed on second run (first total={}, passed={}; second exit={}, total={}, failed={}).",
                     receipt.total, receipt.passed, second.exit_code, second.total, second.failed
                 ),
-                file: None,
-                line: None,
-            });
+                None,
+                None,
+            ));
         }
     }
 
@@ -694,12 +775,7 @@ pub(super) fn push_advisory(
     if cfg.muted_advisories.iter().any(|m| m == rule_id) {
         return;
     }
-    advisories.push(GateFinding {
-        rule_id: rule_id.to_string(),
-        message,
-        file,
-        line,
-    });
+    advisories.push(GateFinding::advisory(rule_id, message, file, line));
 }
 
 fn prompt_for_command_approval(repo_root: &Path, test_cmd: &str) -> bool {
