@@ -75,24 +75,37 @@ impl GateFinding {
         file: Option<String>,
         line: Option<usize>,
     ) -> Self {
-        let id = rule_id.into();
-        let remediation = lookup_rule(&id)
-            .map(|r| r.remediation.to_string())
-            .unwrap_or_default();
-        Self {
-            rule_id: id,
-            tier: RuleTier::Tier1HardBlock,
-            severity: RuleSeverity::Error,
+        Self::with_tier(
+            rule_id,
+            RuleTier::Tier1HardBlock,
+            RuleSeverity::Error,
             message,
             file,
             line,
-            remediation,
-        }
+        )
     }
 
     /// Construct a Tier-2 Advisory finding enriched from the rule catalog.
     pub fn advisory(
         rule_id: impl Into<String>,
+        message: String,
+        file: Option<String>,
+        line: Option<usize>,
+    ) -> Self {
+        Self::with_tier(
+            rule_id,
+            RuleTier::Tier2Advisory,
+            RuleSeverity::Warning,
+            message,
+            file,
+            line,
+        )
+    }
+
+    fn with_tier(
+        rule_id: impl Into<String>,
+        tier: RuleTier,
+        severity: RuleSeverity,
         message: String,
         file: Option<String>,
         line: Option<usize>,
@@ -103,11 +116,12 @@ impl GateFinding {
             .unwrap_or_default();
         Self {
             rule_id: id,
-            tier: RuleTier::Tier2Advisory,
-            severity: RuleSeverity::Warning,
+            tier,
+            severity,
             message,
             file,
-            line,
+            // Line numbers are 1-based; normalize 0 to None to satisfy schema `minimum: 1`.
+            line: line.filter(|&n| n >= 1),
             remediation,
         }
     }

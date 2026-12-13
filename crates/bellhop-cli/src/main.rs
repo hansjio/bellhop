@@ -83,6 +83,7 @@ enum Commands {
     /// Explain a Truth Gate rule ID (tier, severity, exit code, why it exists, and how to fix it).
     Explain {
         /// Rule ID to explain (e.g. `test_forced_exit_zero`). Omit (or pass `--list`) to list all rules.
+        #[arg(conflicts_with_all = ["list", "tier"])]
         rule_id: Option<String>,
         /// List all Truth Gate rules grouped by tier.
         #[arg(long)]
@@ -281,7 +282,25 @@ struct VerifyArgs {
     #[arg(long)]
     sarif: Option<PathBuf>,
     /// Print the v1 JSON Schema for `verify --json` output and exit.
-    #[arg(long)]
+    #[arg(
+        long,
+        conflicts_with_all = [
+            "base",
+            "commit",
+            "allow_non_head",
+            "allow_dirty",
+            "clean",
+            "target_ref",
+            "rules_only",
+            "ci",
+            "strict_flaky",
+            "unverified",
+            "reason",
+            "timeout",
+            "claim_files",
+            "sarif"
+        ]
+    )]
     schema: bool,
     /// Print machine-readable JSON instead of plain text.
     #[arg(long)]

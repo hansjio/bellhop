@@ -310,6 +310,12 @@ mod tests {
                     _ => false,
                 });
                 assert!(matched, "value {val} for '{key}' did not match {types:?}");
+                if (val.is_i64() || val.is_u64())
+                    && let Some(min) = schema.get("minimum").and_then(Value::as_i64)
+                {
+                    let n = val.as_i64().unwrap_or(i64::MAX);
+                    assert!(n >= min, "integer '{key}' ({n}) < minimum {min}");
+                }
             }
             _ => panic!("missing type for '{key}'"),
         }
@@ -318,7 +324,13 @@ mod tests {
     fn assert_type(key: &str, val: &Value, ty: &str, schema: &Value, defs: &Value) {
         match ty {
             "string" => assert!(val.is_string(), "'{key}' must be string"),
-            "integer" => assert!(val.is_i64() || val.is_u64(), "'{key}' must be integer"),
+            "integer" => {
+                assert!(val.is_i64() || val.is_u64(), "'{key}' must be integer");
+                if let Some(min) = schema.get("minimum").and_then(Value::as_i64) {
+                    let n = val.as_i64().unwrap_or(i64::MAX);
+                    assert!(n >= min, "integer '{key}' ({n}) < minimum {min}");
+                }
+            }
             "boolean" => assert!(val.is_boolean(), "'{key}' must be boolean"),
             "array" => {
                 let arr = val.as_array().unwrap_or_else(|| panic!("'{key}' must be array"));
