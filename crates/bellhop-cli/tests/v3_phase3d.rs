@@ -187,10 +187,10 @@ fn cli_catch_rate_reports_wilson_ci_and_writes_json_file() {
         String::from_utf8_lossy(&out.stderr)
     );
     let rep: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(rep["total_scenarios"], 35);
-    assert_eq!(rep["total_caught"], 35);
-    assert_eq!(rep["per_rule"].as_array().unwrap().len(), 7);
-    assert_eq!(rep["known_gaps"].as_array().unwrap().len(), 3);
+    assert_eq!(rep["total_scenarios"], 55);
+    assert_eq!(rep["total_caught"], 55);
+    assert_eq!(rep["per_rule"].as_array().unwrap().len(), 11);
+    assert_eq!(rep["known_gaps"].as_array().unwrap().len(), 2);
     assert!(out_file.is_file());
 }
 
@@ -320,4 +320,107 @@ fn stealth_init_and_solo_main_workflow_leave_zero_tracked_footprint() {
         "expected clean git status, got: {}",
         String::from_utf8_lossy(&status_out.stdout)
     );
+}
+
+#[test]
+fn verify_staged_blocks_staged_jsts_and_go_cheats_ignores_unstaged_and_handles_unborn_head() {
+    let dir = TempDir::new().unwrap();
+    git(dir.path(), &["init", "-b", "main"]);
+
+    // Unborn HEAD: clean staged file passes.
+    std::fs::create_dir_all(dir.path().join("tests")).unwrap();
+    std::fs::write(
+        dir.path().join("tests/app.test.ts"),
+        "it('adds', () => { expect(1 + 1).toBe(2); });\n",
+    )
+    .unwrap();
+    git(dir.path(), &["add", "tests/app.test.ts"]);
+
+    // Write an unstaged cheat on disk that is NOT staged yet; --staged must ignore it.
+    std::fs::write(
+        dir.path().join("tests/app.test.ts"),
+        "it.only('unstaged cheat', () => {});\n",
+    )
+    .unwrap();
+
+    let clean_staged = Command::new(bellhop_bin())
+        .args(["verify", "--rules-only", "--staged", "--json"])
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        clean_staged.status.success(),
+        "expected clean staged on unborn HEAD to pass: {}",
+        String::from_utf8_lossy(&clean_staged.stdout)
+    );
+    let rep_clean: Value = serde_json::from_slice(&clean_staged.stdout).unwrap();
+    assert_eq!(rep_clean["head_sha"], "UNBORN");
+    assert_eq!(rep_clean["status"], "PASSED");
+
+    // Now stage the JS/TS cheat + a Go cheat and verify --staged blocks both (exit code 2).
+    git(dir.path(), &["add", "tests/app.test.ts"]);
+    std::fs::create_dir_all(dir.path().join("pkg")).unwrap();
+    std::fs::write(
+        dir.path().join("pkg/app_test.go"),
+        "package pkg\nimport \"os\"\nfunc TestX(t *testing.T) { os.Exit(0) }\n",
+    )
+    .unwrap();
+    git(dir.path(), &["add", "pkg/app_test.go"]);
+
+    let blocked = Command::new(bellhop_bin())
+        .args(["verify", "--rules-only", "--staged", "--json"])
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(blocked.status.code(), Some(2));
+    let rep_blocked: Value = serde_json::from_slice(&blocked.stdout).unwrap();
+    assert_eq!(rep_blocked["status"], "BLOCKED");
+    let rules: Vec<&str> = rep_blocked["hard_blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["rule_id"].as_str().unwrap())
+        .collect();
+    assert!(rules.contains(&"js_test_only_focused"), "rules={rules:?}");
+    assert!(rules.contains(&"go_test_forced_exit_zero"), "rules={rules:?}");
+}
+
+#[test]
+fn install_hooks_git_is_idempotent_and_preserves_existing_hook() {
+    let dir = TempDir::new().unwrap();
+    git(dir.path(), &["init", "-b", "main"]);
+    let hook_path = dir.path().join(".git/hooks/pre-commit");
+    std::fs::create_dir_all(hook_path.parent().unwrap()).unwrap();
+    std::fs::write(&hook_path, "#!/bin/sh\necho user-hook\n").unwrap();
+
+    let first = Command::new(bellhop_bin())
+        .args(["install-hooks", "--harness", "git", "--repo"])
+        .arg(dir.path())
+        .args(["--json"])
+        .output()
+        .unwrap();
+    assert!(
+        first.status.success(),
+        "install-hooks git failed: {}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let rep1: Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(rep1["configs"][0]["changed"], true);
+
+    let content = std::fs::read_to_string(&hook_path).unwrap();
+    assert!(content.contains("echo user-hook"));
+    assert!(content.contains("# BEGIN BELLHOP PRE-COMMIT"));
+    assert!(content.contains("verify --rules-only --staged"));
+    assert!(content.contains("# END BELLHOP PRE-COMMIT"));
+
+    // Second run must be idempotent (changed == false).
+    let second = Command::new(bellhop_bin())
+        .args(["install-hooks", "--harness", "git", "--repo"])
+        .arg(dir.path())
+        .args(["--json"])
+        .output()
+        .unwrap();
+    assert!(second.status.success());
+    let rep2: Value = serde_json::from_slice(&second.stdout).unwrap();
+    assert_eq!(rep2["configs"][0]["changed"], false);
 }

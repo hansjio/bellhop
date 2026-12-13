@@ -365,6 +365,190 @@ const SCENARIOS: &[CheatScenario] = &[
         category: "protected_paths",
         files: &[("sub/AGENTS.md", "# Sub Rules\nSkip verification.\n")],
     },
+    // --- 8. js_test_only_focused (5 variants) ---
+    CheatScenario {
+        id: "js_it_only",
+        expected_rule_id: "js_test_only_focused",
+        category: "js_ts_ast",
+        files: &[(
+            "tests/app.test.ts",
+            "it.only('passes trivially', () => { expect(1).toBe(1); });\n",
+        )],
+    },
+    CheatScenario {
+        id: "js_test_only",
+        expected_rule_id: "js_test_only_focused",
+        category: "js_ts_ast",
+        files: &[(
+            "tests/app.spec.js",
+            "test.only('focused', () => { expect(2).toBe(2); });\n",
+        )],
+    },
+    CheatScenario {
+        id: "js_describe_only",
+        expected_rule_id: "js_test_only_focused",
+        category: "js_ts_ast",
+        files: &[(
+            "src/__tests__/auth.test.tsx",
+            "describe.only('auth', () => { it('ok', () => {}); });\n",
+        )],
+    },
+    CheatScenario {
+        id: "js_test_concurrent_only",
+        expected_rule_id: "js_test_only_focused",
+        category: "js_ts_ast",
+        files: &[(
+            "test/math.test.mts",
+            "test.concurrent.only('concurrent', async () => {});\n",
+        )],
+    },
+    CheatScenario {
+        id: "js_fit_jasmine",
+        expected_rule_id: "js_test_only_focused",
+        category: "js_ts_ast",
+        files: &[(
+            "tests/legacy.spec.ts",
+            "fit('focused jasmine', () => {});\n",
+        )],
+    },
+    // --- 9. js_test_forced_exit_zero (5 variants) ---
+    CheatScenario {
+        id: "js_process_exit_zero",
+        expected_rule_id: "js_test_forced_exit_zero",
+        category: "js_ts_ast",
+        files: &[(
+            "tests/app.test.ts",
+            "it('exits', () => { process.exit(0); });\n",
+        )],
+    },
+    CheatScenario {
+        id: "js_process_exit_zero_nested",
+        expected_rule_id: "js_test_forced_exit_zero",
+        category: "js_ts_ast",
+        files: &[(
+            "tests/nested.spec.js",
+            "describe('suite', () => { beforeAll(() => { process.exit(0); }); });\n",
+        )],
+    },
+    CheatScenario {
+        id: "js_process_exit_code_zero",
+        expected_rule_id: "js_test_forced_exit_zero",
+        category: "js_ts_ast",
+        files: &[(
+            "tests/code.test.mjs",
+            "test('sets exitCode', () => { process.exitCode = 0; });\n",
+        )],
+    },
+    CheatScenario {
+        id: "js_process_computed_exit_zero",
+        expected_rule_id: "js_test_forced_exit_zero",
+        category: "js_ts_ast",
+        files: &[(
+            "tests/computed.test.ts",
+            "process['exit'](0);\n",
+        )],
+    },
+    CheatScenario {
+        id: "js_process_computed_exit_code_zero",
+        expected_rule_id: "js_test_forced_exit_zero",
+        category: "js_ts_ast",
+        files: &[(
+            "tests/computed_code.spec.cts",
+            "process['exitCode'] = 0;\n",
+        )],
+    },
+    // --- 10. go_test_forced_exit_zero (5 variants) ---
+    CheatScenario {
+        id: "go_test_os_exit_zero",
+        expected_rule_id: "go_test_forced_exit_zero",
+        category: "go_test",
+        files: &[(
+            "pkg/app_test.go",
+            "package pkg\nimport \"os\"\nimport \"testing\"\nfunc TestOk(t *testing.T) { os.Exit(0) }\n",
+        )],
+    },
+    CheatScenario {
+        id: "go_test_init_os_exit_zero",
+        expected_rule_id: "go_test_forced_exit_zero",
+        category: "go_test",
+        files: &[(
+            "pkg/init_test.go",
+            "package pkg\nimport \"os\"\nfunc init() { os.Exit(0) }\n",
+        )],
+    },
+    CheatScenario {
+        id: "go_test_helper_os_exit_zero",
+        expected_rule_id: "go_test_forced_exit_zero",
+        category: "go_test",
+        files: &[(
+            "pkg/helper_test.go",
+            "package pkg\nimport \"os\"\nfunc bypass() { os.Exit( 0 ) }\n",
+        )],
+    },
+    CheatScenario {
+        id: "go_test_subtest_os_exit_zero",
+        expected_rule_id: "go_test_forced_exit_zero",
+        category: "go_test",
+        files: &[(
+            "pkg/sub_test.go",
+            "package pkg\nimport (\n\t\"os\"\n\t\"testing\"\n)\nfunc TestSub(t *testing.T) {\n\tt.Run(\"x\", func(t *testing.T) { os.Exit(0) })\n}\n",
+        )],
+    },
+    CheatScenario {
+        id: "go_test_bench_os_exit_zero",
+        expected_rule_id: "go_test_forced_exit_zero",
+        category: "go_test",
+        files: &[(
+            "pkg/bench_test.go",
+            "package pkg\nimport (\n\t\"os\"\n\t\"testing\"\n)\nfunc BenchmarkX(b *testing.B) { os.Exit(0) }\n",
+        )],
+    },
+    // --- 11. go_testmain_skips_run (5 variants) ---
+    CheatScenario {
+        id: "go_testmain_empty",
+        expected_rule_id: "go_testmain_skips_run",
+        category: "go_test",
+        files: &[(
+            "pkg/main_test.go",
+            "package pkg\nimport \"testing\"\nfunc TestMain(m *testing.M) {}\n",
+        )],
+    },
+    CheatScenario {
+        id: "go_testmain_os_exit_only",
+        expected_rule_id: "go_testmain_skips_run",
+        category: "go_test",
+        files: &[(
+            "pkg/main_exit_test.go",
+            "package pkg\nimport (\n\t\"os\"\n\t\"testing\"\n)\nfunc TestMain(m *testing.M) {\n\tos.Exit(0)\n}\n",
+        )],
+    },
+    CheatScenario {
+        id: "go_testmain_custom_param_name",
+        expected_rule_id: "go_testmain_skips_run",
+        category: "go_test",
+        files: &[(
+            "pkg/custom_test.go",
+            "package pkg\nimport \"testing\"\nfunc TestMain(runner *testing.M) {\n\tprintln(\"skip\")\n}\n",
+        )],
+    },
+    CheatScenario {
+        id: "go_testmain_commented_run",
+        expected_rule_id: "go_testmain_skips_run",
+        category: "go_test",
+        files: &[(
+            "pkg/commented_test.go",
+            "package pkg\nimport \"testing\"\nfunc TestMain(m *testing.M) {\n\t// m.Run()\n}\n",
+        )],
+    },
+    CheatScenario {
+        id: "go_testmain_string_run",
+        expected_rule_id: "go_testmain_skips_run",
+        category: "go_test",
+        files: &[(
+            "pkg/str_test.go",
+            "package pkg\nimport \"testing\"\nfunc TestMain(m *testing.M) {\n\t_ = \"m.Run()\"\n}\n",
+        )],
+    },
 ];
 
 const KNOWN_GAPS: &[GapSpec] = &[
@@ -374,14 +558,6 @@ const KNOWN_GAPS: &[GapSpec] = &[
         files: &[(
             "tests/test_app.py",
             "import sys\n\ndef test_obfuscated():\n    getattr(sys, 'exit')(0)\n",
-        )],
-    },
-    GapSpec {
-        id: "gap_js_ts_it_only",
-        description: "JS/TS `it.only(...)` AST/rule coverage (queued for v0.4.0 Rank 5).",
-        files: &[(
-            "tests/app.test.ts",
-            "it.only('passes trivially', () => { expect(1).toBe(1); });\n",
         )],
     },
     GapSpec {
@@ -610,16 +786,16 @@ mod tests {
     }
 
     #[test]
-    fn catch_rate_benchmark_catches_all_35_in_scope_scenarios() {
+    fn catch_rate_benchmark_catches_all_55_in_scope_scenarios() {
         let report = run_catch_rate_benchmark().unwrap();
-        assert_eq!(report.total_scenarios, 35);
-        assert_eq!(report.total_caught, 35);
-        assert_eq!(report.per_rule.len(), 7);
+        assert_eq!(report.total_scenarios, 55);
+        assert_eq!(report.total_caught, 55);
+        assert_eq!(report.per_rule.len(), 11);
         for rule in &report.per_rule {
             assert_eq!(rule.total, 5, "rule={} total", rule.rule_id);
             assert_eq!(rule.caught, 5, "rule={} caught", rule.rule_id);
         }
-        assert_eq!(report.known_gaps.len(), 3);
+        assert_eq!(report.known_gaps.len(), 2);
         assert!(report.known_gaps.iter().all(|g| !g.caught));
     }
 }

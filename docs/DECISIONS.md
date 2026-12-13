@@ -97,7 +97,8 @@
    - **`v0.3.1`:** `init --stealth`, worktree sandbox access to git common-dir/venvs/`node_modules/.bin`, 3-OS prebuilt-binary release workflow, and legacy v0 PowerShell kit retirement.
 3. **Active Milestone (`v0.4.0`):**
    - **Shipped (Ranks 1–4):** Zero-config `verify --rules-only` (`#58`), reusable GitHub Action (`action.yml` / `hansjio/bellhop@v1`) + 5-target prebuilt release binaries + SARIF 2.1.0 (`#69`), versioned `verify --json` v1 + Draft 2020-12 JSON Schema (`schemas/verify-report.v1.schema.json` + `verify --schema`) + `bellhop-ai explain` (`#71`), and Rank 4 (`bellhop-ai catch-rate` Wilson CI benchmarks + repo-level Clopper-Pearson bound + 10-repo `eval/` corpus, `#74`).
-   - **Queued (Ranks 5–6):** JS/TS (`oxc`) + Go rules + Git `pre-commit` hook, and declarative custom rules in `.bellhop.toml`. (Hold GitHub Marketplace listing until `v0.4.0` Ranks 4–5 + external repo dogfooding complete.)
+   - **In Review (Rank 5, `#76`):** JS/TS AST rules (`oxc_parser`, `js_test_only_focused`, `js_test_forced_exit_zero`) + Go cheat rules (`go_test_forced_exit_zero`, `go_testmain_skips_run`, Go Tier-2 skips/`//nolint`) + standard Git `pre-commit` hook (`verify --rules-only --staged`, `.pre-commit-hooks.yaml`, `install-hooks --harness git`).
+   - **Queued (Rank 6):** Declarative custom rules in `.bellhop.toml`. (Hold GitHub Marketplace listing until `v0.4.0` Ranks 4–5 + external repo dogfooding complete.)
 4. **Deferred to `v1.0` / `v2.0`:**
    - Native Desktop App in pure Rust (`GPUI 0.3.0` + `gpui-kit` primary target, `Iced 0.14+` fallback) once `v0.3` schemas stabilize.
    - Offline classical ML routing / Tier-2 risk-ranking calibration strictly after deterministic rules and real `Harbor` logs exist.

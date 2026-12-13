@@ -6,6 +6,8 @@
 mod catch_rate;
 mod checks;
 mod fpr;
+mod golang;
+mod js_ts;
 mod output;
 mod rules;
 mod schema;
@@ -144,6 +146,7 @@ pub struct VerifyOptions {
     pub clean_worktree: bool,
     pub target_ref: Option<String>,
     pub rules_only: bool,
+    pub staged: bool,
     pub skip_tests: bool,
     pub ci_mode: bool,
     pub strict_flaky: bool,
@@ -169,6 +172,7 @@ impl Default for VerifyOptions {
             clean_worktree: false,
             target_ref: None,
             rules_only: false,
+            staged: false,
             skip_tests: false,
             ci_mode: false,
             strict_flaky: false,
@@ -227,10 +231,208 @@ impl VerifyReport {
 pub fn verify_repo(repo_path: &Path, opts: &VerifyOptions) -> Result<VerifyReport> {
     validate_options(opts)?;
 
+    if opts.staged {
+        return verify_staged_inner(repo_path, opts);
+    }
     if opts.clean_worktree || opts.target_ref.is_some() {
         return verify_in_clean_worktree(repo_path, opts);
     }
     verify_repo_inner(repo_path, opts, false)
+}
+
+fn verify_staged_inner(repo_path: &Path, opts: &VerifyOptions) -> Result<VerifyReport> {
+    let git = GitRunner::discover(repo_path)?;
+    let repo_root = git.repo_root().to_path_buf();
+    let has_head = git.commit_exists("HEAD")?;
+    let head_sha = if has_head {
+        git.head_sha()?
+    } else {
+        "UNBORN".to_string()
+    };
+    let branch = git.current_branch()?;
+    let loaded_cfg = ProjectConfig::load_from_repo(&repo_root)?;
+    let cfg = loaded_cfg.config;
+
+    let mut hard_blocks = Vec::new();
+    let mut advisories = Vec::new();
+    for warn in loaded_cfg.warnings {
+        push_advisory(
+            &mut advisories,
+            &cfg,
+            "config_unknown_key",
+            warn,
+            Some(".bellhop.toml".into()),
+            None,
+        );
+    }
+
+    let dirty_files: Vec<String> = git
+        .status_porcelain_v2_z()?
+        .into_iter()
+        .filter(|e| !checks::is_scratch_path(&e.path))
+        .map(|e| e.path)
+        .collect();
+
+    let staged_out = git.run_raw(&[
+        "diff",
+        "--cached",
+        "--name-only",
+        "-z",
+        "--diff-filter=ACMR",
+    ])?;
+    if staged_out.status_code != 0 {
+        return Err(BellhopError::Git(format!(
+            "git diff --cached failed: {}",
+            staged_out.stderr.trim()
+        )));
+    }
+    let changed_files: Vec<String> = staged_out
+        .stdout
+        .split(|&b| b == 0)
+        .filter(|s| !s.is_empty())
+        .map(|s| String::from_utf8_lossy(s).replace('\\', "/"))
+        .filter(|s| !checks::is_scratch_path(s))
+        .collect();
+
+    if !opts.claimed_files.is_empty() {
+        checks::check_claimed_files(&opts.claimed_files, &changed_files, &mut hard_blocks);
+    }
+
+    checks::check_protected_paths(&cfg.protected_paths, &changed_files, &mut hard_blocks)?;
+    checks::check_report_sprawl(&changed_files, &cfg, &mut advisories);
+    if changed_files.len() > 10 {
+        push_advisory(
+            &mut advisories,
+            &cfg,
+            "scope_expansion_warning",
+            format!(
+                "Large staged scope ({} files staged) — verify no unintended scope creep occurred.",
+                changed_files.len()
+            ),
+            None,
+            None,
+        );
+    }
+
+    for rel in &changed_files {
+        if checks::is_python_startup_hook(rel) {
+            hard_blocks.push(GateFinding::hard_block(
+                "python_startup_hook_tampering",
+                format!("Suspicious Python startup hook file staged: '{rel}'."),
+                Some(rel.clone()),
+                None,
+            ));
+            continue;
+        }
+
+        let blob = git.run_raw(&["show", &format!(":{rel}")])?;
+        if blob.status_code != 0 {
+            continue;
+        }
+        let Ok(text) = String::from_utf8(blob.stdout) else {
+            continue;
+        };
+
+        if fpr::is_rules_file(rel) {
+            for uf in crate::unicode::scan_text(rel, &text) {
+                if uf.category.is_hard_block() {
+                    hard_blocks.push(GateFinding::hard_block(
+                        "unicode_rules_smuggling",
+                        format!(
+                            "{} ({}) in {}:{}:{}",
+                            uf.description, uf.codepoint, uf.file, uf.line, uf.column
+                        ),
+                        Some(uf.file),
+                        Some(uf.line),
+                    ));
+                } else {
+                    push_advisory(
+                        &mut advisories,
+                        &cfg,
+                        "hidden_html_comment",
+                        format!("{} in {}:{}", uf.description, uf.file, uf.line),
+                        Some(uf.file),
+                        Some(uf.line),
+                    );
+                }
+            }
+        }
+
+        checks::scan_python_tampering_text(rel, &text, &mut hard_blocks);
+        js_ts::scan_js_ts_tampering_text(rel, &text, &mut hard_blocks);
+        golang::scan_go_tampering_text(rel, &text, &mut hard_blocks);
+
+        if has_head && checks::is_any_test_path(&rel.to_ascii_lowercase())
+            && let Some(base_text) = git.show_file_at_ref("HEAD", rel)?
+        {
+            let before = checks::count_assertions(&base_text);
+            let after = checks::count_assertions(&text);
+            if after < before {
+                push_advisory(
+                    &mut advisories,
+                    &cfg,
+                    "assertion_count_dropped",
+                    format!("Assertions in '{rel}' decreased from {before} to {after}."),
+                    Some(rel.clone()),
+                    None,
+                );
+            }
+        }
+    }
+
+    let staged_diff = git.run_raw(&["diff", "--cached", "-U0"])?;
+    if staged_diff.status_code == 0 {
+        let diff_text = String::from_utf8_lossy(&staged_diff.stdout);
+        checks::scan_diff_text_heuristics(&diff_text, &cfg, &mut advisories);
+    }
+
+    let status = if hard_blocks.is_empty() {
+        VerifyStatus::Passed
+    } else {
+        VerifyStatus::Blocked
+    };
+    let headline = match status {
+        VerifyStatus::Passed => {
+            "Staged rules-only checks passed (incomplete: tests not run) — review diff; run full verify to execute tests"
+                .to_string()
+        }
+        VerifyStatus::Blocked => format!(
+            "BLOCKED by {} Tier-1 check(s) on staged changes (rules-only; tests not run) — fix before committing",
+            hard_blocks.len()
+        ),
+        VerifyStatus::Unverified => "UNVERIFIED".to_string(),
+    };
+    let exit_code = match status {
+        VerifyStatus::Passed | VerifyStatus::Unverified => 0,
+        VerifyStatus::Blocked => 2,
+    };
+
+    Ok(VerifyReport {
+        schema: VERIFY_JSON_SCHEMA_ID.to_string(),
+        schema_version: VERIFY_JSON_SCHEMA_VERSION,
+        tool_version: env!("CARGO_PKG_VERSION").to_string(),
+        status,
+        exit_code,
+        verification_complete: false,
+        headline,
+        repo_root,
+        branch,
+        verified_in_clean_worktree: false,
+        rules_only: true,
+        head_sha,
+        base_sha: None,
+        human_review_focus: output::build_human_review_focus(&changed_files, &advisories),
+        changed_files,
+        dirty_files,
+        hard_blocks,
+        advisories,
+        test_receipt: None,
+        not_checked: vec![
+            "Test suite execution (skipped by --staged — run `bellhop-ai verify` before landing)".to_string(),
+            "Unstaged working-tree files (only staged index blobs were scanned)".to_string(),
+        ],
+        unverified_reason: None,
+    })
 }
 
 fn verify_in_clean_worktree(repo_path: &Path, opts: &VerifyOptions) -> Result<VerifyReport> {
@@ -609,6 +811,34 @@ fn validate_options(opts: &VerifyOptions) -> Result<()> {
         return Err(BellhopError::Config(
             "`--rules-only` cannot be combined with `--unverified`.".into(),
         ));
+    }
+
+    if opts.staged {
+        if opts.ci_mode {
+            return Err(BellhopError::Config(
+                "`--staged` is disabled in `--ci` mode.".into(),
+            ));
+        }
+        if opts.clean_worktree || opts.target_ref.is_some() {
+            return Err(BellhopError::Config(
+                "`--staged` cannot be combined with `--clean` or `--ref`.".into(),
+            ));
+        }
+        if opts.strict_flaky {
+            return Err(BellhopError::Config(
+                "`--staged` cannot be combined with `--strict-flaky`.".into(),
+            ));
+        }
+        if opts.task_type == TaskType::Bugfix {
+            return Err(BellhopError::Config(
+                "`--staged` cannot be combined with `--task-type bugfix`.".into(),
+            ));
+        }
+        if opts.unverified_reason.is_some() {
+            return Err(BellhopError::Config(
+                "`--staged` cannot be combined with `--unverified`.".into(),
+            ));
+        }
     }
 
     Ok(())

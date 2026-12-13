@@ -142,8 +142,8 @@
    - Provide a stable machine-readable contract (versioned Draft 2020-12 schema at `schemas/verify-report.v1.schema.json` / `verify --schema`, rule IDs, severity, evidence, exit codes, and remediation hints) so bots and orchestrators never scrape terminal prose.
 4. **Rank 4 (Shipped — `#74`): Catch-rate benchmarks + broader multi-repo FPR**
    - Pair the 0-token FPR check with injected-cheat catch-rate measurements (`bellhop-ai catch-rate` with 95% Wilson CI + `known_gaps`) and a wider 10-repo multi-language corpus (per-rule counts, `--per-repo-limit`, and repo-level Clopper-Pearson bound). Hold GitHub Marketplace listing until Ranks 4–5 + external repo dogfooding complete.
-5. **Rank 5 (High Impact — Ecosystem Reach): JS/TS (`oxc`) then Go cheat rules + standard Git `pre-commit` hook**
-   - Expand deterministic AST cheat detection beyond Python/Rust and ship a `pre-commit` hook so every editor/assistant gets fast local checks without harness-specific hooks.
+5. **Rank 5 (In Review — `#76`): JS/TS (`oxc`) then Go cheat rules + standard Git `pre-commit` hook**
+   - Expand deterministic AST cheat detection beyond Python/Rust (`js_test_only_focused`, `js_test_forced_exit_zero`, `go_test_forced_exit_zero`, `go_testmain_skips_run`) and ship `verify --rules-only --staged` + `.pre-commit-hooks.yaml` + `install-hooks --harness git`.
 6. **Rank 6 (Medium Impact — Extensibility): Declarative custom rules in `.bellhop.toml`**
    - Base-branch-only, zero executable plugins (decide advisory-only vs. additive hard blocks at design time).
 - **Deferred / Strictly Out of Scope:** Public `bellhop-core` SemVer freeze (defer to `v1.0`), persistent daemon, hosted GitHub App, extra MCP tools beyond the 3-tool cap (`D3`), LLM/ML-driven Tier-1 hard blocks, OS sandboxing (`D6`), desktop app before `v1.0`, and sprawling perks/loadout/marketplace features.

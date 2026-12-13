@@ -71,6 +71,15 @@ pub fn install_hooks(opts: &InstallHooksOptions) -> Result<InstallHooksReport> {
 
     let mut configs = Vec::new();
     for harness in harnesses {
+        if harness == HookHarness::Git {
+            configs.push(install_git_pre_commit_hook(
+                opts.scope,
+                repo_root.as_deref(),
+                &bin_path,
+                opts.dry_run,
+            )?);
+            continue;
+        }
         let cfg_path = target_config_path(harness, opts.scope, repo_root.as_deref())?;
         let desired = desired_hooks_for_harness(harness, &bin_str);
         let events: Vec<String> = desired.iter().map(|(e, _)| (*e).to_string()).collect();
@@ -145,7 +154,7 @@ fn build_post_install_note(
             "Run `/hooks` once inside Codex CLI to approve `trusted_hash` for Bellhop hooks."
                 .to_string(),
         ),
-        HookHarness::Agy => None,
+        HookHarness::Agy | HookHarness::Git => None,
     }
 }
 
@@ -198,6 +207,11 @@ fn target_config_path(
                 HookHarness::Claude => root.join(".claude").join("settings.local.json"),
                 HookHarness::Codex => root.join(".codex").join("hooks.json"),
                 HookHarness::Agy => root.join(".agents").join("hooks.json"),
+                HookHarness::Git => {
+                    return Err(BellhopError::Config(
+                        "Git pre-commit hook uses git rev-parse --git-path.".into(),
+                    ));
+                }
             })
         }
         HookInstallScope::User => {
@@ -206,6 +220,11 @@ fn target_config_path(
                 HookHarness::Claude => home.join(".claude").join("settings.json"),
                 HookHarness::Codex => home.join(".codex").join("hooks.json"),
                 HookHarness::Agy => home.join(".gemini").join("config").join("hooks.json"),
+                HookHarness::Git => {
+                    return Err(BellhopError::Config(
+                        "`--harness git` only supports `--scope project`.".into(),
+                    ));
+                }
             })
         }
     }
@@ -277,7 +296,106 @@ fn desired_hooks_for_harness(harness: HookHarness, bin: &str) -> Vec<(&'static s
                 }),
             ),
         ],
+        HookHarness::Git => Vec::new(),
     }
+}
+
+const GIT_HOOK_BEGIN: &str = "# BEGIN BELLHOP PRE-COMMIT";
+const GIT_HOOK_END: &str = "# END BELLHOP PRE-COMMIT";
+
+fn format_git_hook_command(bin_path: &Path) -> String {
+    let posix = bin_path.to_string_lossy().replace('\\', "/");
+    if posix.contains(' ') {
+        format!("\"{posix}\" verify --rules-only --staged")
+    } else {
+        format!("{posix} verify --rules-only --staged")
+    }
+}
+
+fn upsert_git_pre_commit_block(existing: &str, block: &str) -> String {
+    if let (Some(start), Some(end)) = (existing.find(GIT_HOOK_BEGIN), existing.find(GIT_HOOK_END))
+        && start <= end
+    {
+        let end_line = existing[end..]
+            .find('\n')
+            .map_or(existing.len(), |offset| end + offset + 1);
+        let mut out = String::with_capacity(existing.len() + block.len());
+        out.push_str(&existing[..start]);
+        out.push_str(block);
+        out.push_str(&existing[end_line..]);
+        return out;
+    }
+
+    if existing.trim().is_empty() {
+        return format!("#!/bin/sh\n{block}");
+    }
+
+    let mut out = existing.to_string();
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push('\n');
+    out.push_str(block);
+    out
+}
+
+fn install_git_pre_commit_hook(
+    scope: HookInstallScope,
+    repo_root: Option<&Path>,
+    bin_path: &Path,
+    dry_run: bool,
+) -> Result<InstalledHarnessConfig> {
+    if scope != HookInstallScope::Project {
+        return Err(BellhopError::Config(
+            "`--harness git` requires `--scope project` (inside a Git repository).".into(),
+        ));
+    }
+    let root = repo_root.ok_or_else(|| {
+        BellhopError::Config("`--harness git` requires a Git repository path.".into())
+    })?;
+    let git = GitRunner::discover(root)?;
+    let hook_rel = git.run_checked(&["rev-parse", "--git-path", "hooks/pre-commit"])?;
+    let raw_hook_path = PathBuf::from(hook_rel.trim());
+    let hook_path = if raw_hook_path.is_absolute() {
+        raw_hook_path
+    } else {
+        git.repo_root().join(raw_hook_path)
+    };
+
+    let cmd = format_git_hook_command(bin_path);
+    let block = format!("{GIT_HOOK_BEGIN}\n{cmd}\n{GIT_HOOK_END}\n");
+    let existing_raw = if hook_path.is_file() {
+        std::fs::read_to_string(&hook_path)?
+    } else {
+        String::new()
+    };
+    let rendered = upsert_git_pre_commit_block(&existing_raw, &block);
+    let changed = rendered != existing_raw;
+
+    if changed && !dry_run {
+        if let Some(parent) = hook_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&hook_path, &rendered)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&hook_path)?.permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&hook_path, perms)?;
+        }
+    }
+
+    Ok(InstalledHarnessConfig {
+        harness: HookHarness::Git,
+        config_path: hook_path,
+        events: vec!["pre-commit".to_string()],
+        changed,
+        note: Some(
+            "Runs `bellhop-ai verify --rules-only --staged` before each commit; also supports `.pre-commit-hooks.yaml`."
+                .to_string(),
+        ),
+    })
 }
 
 fn merge_harness_hooks(root_val: &mut Value, desired: Vec<(&'static str, Value)>) -> Result<()> {

@@ -259,6 +259,9 @@ struct VerifyArgs {
     /// Scan Git diffs and rule checks with zero config or Workspace Trust ceremony (skips test execution).
     #[arg(long)]
     rules_only: bool,
+    /// Scan staged Git index changes only (for Git `pre-commit` hooks; implies `--rules-only`).
+    #[arg(long)]
+    staged: bool,
     /// Run in strict fork-safe CI mode (reads `.bellhop.toml` from `--base` and writes SARIF/summary).
     #[arg(long)]
     ci: bool,
@@ -294,6 +297,7 @@ struct VerifyArgs {
             "clean",
             "target_ref",
             "rules_only",
+            "staged",
             "ci",
             "strict_flaky",
             "unverified",
@@ -565,6 +569,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 clean,
                 target_ref,
                 rules_only,
+                staged,
                 ci,
                 strict_flaky,
                 task_type,
@@ -584,7 +589,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 allow_dirty,
                 clean_worktree: clean,
                 target_ref,
-                rules_only,
+                rules_only: rules_only || staged,
+                staged,
                 skip_tests: false,
                 ci_mode: ci,
                 strict_flaky,
