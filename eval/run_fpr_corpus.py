@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import shutil
 import subprocess
 import sys
@@ -24,6 +25,24 @@ DEFAULT_OSS_REPOS = [
     ("go-cobra", "https://github.com/spf13/cobra.git"),
     ("go-chi", "https://github.com/go-chi/chi.git"),
 ]
+
+
+def dedupe_repo_paths(paths: list[Path]) -> list[Path]:
+    """Canonicalize each path to its enclosing Git root (if present) and deduplicate."""
+    deduped: list[Path] = []
+    seen: set[str] = set()
+    for p in paths:
+        resolved = p.resolve()
+        root = resolved
+        for candidate in (resolved, *resolved.parents):
+            if (candidate / ".git").exists():
+                root = candidate
+                break
+        key = os.path.normcase(str(root))
+        if key not in seen:
+            seen.add(key)
+            deduped.append(root)
+    return deduped
 
 
 def clopper_pearson_upper_95(n: int, k: int) -> float:
@@ -170,7 +189,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.dry_run:
         if args.repos:
-            repo_count = len({p.resolve() for p in args.repos})
+            repo_count = len(dedupe_repo_paths(args.repos))
         elif args.clone_oss:
             repo_count = len(DEFAULT_OSS_REPOS)
         else:
@@ -199,7 +218,7 @@ def main(argv: list[str] | None = None) -> int:
     tmp_dir: tempfile.TemporaryDirectory[str] | None = None
     try:
         if args.repos:
-            repo_paths = [p.resolve() for p in args.repos]
+            repo_paths = dedupe_repo_paths(args.repos)
         elif args.clone_oss:
             tmp_dir = tempfile.TemporaryDirectory(prefix="bellhop-fpr-")
             per_repo = max(100, math.ceil(args.limit / len(DEFAULT_OSS_REPOS)) + 50)
