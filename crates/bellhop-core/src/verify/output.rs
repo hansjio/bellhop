@@ -1,5 +1,6 @@
 //! Anti-automation-bias review cues, unverified audit persistence, and CI SARIF outputs.
 
+use std::collections::BTreeMap;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
@@ -156,12 +157,37 @@ pub(super) fn emit_ci_outputs(report: &VerifyReport, sarif_out: Option<&Path>) -
 /// Build a SARIF 2.1.0 JSON document from a [`VerifyReport`].
 pub fn build_sarif_json(report: &VerifyReport) -> serde_json::Value {
     let mut results = Vec::new();
+    let mut rules_map: BTreeMap<&str, (&str, String)> = BTreeMap::new();
+
     for b in &report.hard_blocks {
+        rules_map.entry(b.rule_id.as_str()).or_insert_with(|| {
+            (
+                "error",
+                format!("Bellhop Tier-1 Hard Block: {}", b.rule_id),
+            )
+        });
         results.push(sarif_result(b, "error"));
     }
     for a in &report.advisories {
+        rules_map.entry(a.rule_id.as_str()).or_insert_with(|| {
+            (
+                "warning",
+                format!("Bellhop Tier-2 Advisory: {}", a.rule_id),
+            )
+        });
         results.push(sarif_result(a, "warning"));
     }
+
+    let rules: Vec<serde_json::Value> = rules_map
+        .into_iter()
+        .map(|(id, (level, desc))| {
+            serde_json::json!({
+                "id": id,
+                "shortDescription": { "text": desc },
+                "defaultConfiguration": { "level": level },
+            })
+        })
+        .collect();
 
     serde_json::json!({
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
@@ -171,6 +197,8 @@ pub fn build_sarif_json(report: &VerifyReport) -> serde_json::Value {
                 "driver": {
                     "name": "bellhop-ai",
                     "semanticVersion": env!("CARGO_PKG_VERSION"),
+                    "informationUri": "https://github.com/hansjio/bellhop",
+                    "rules": rules,
                 }
             },
             "results": results,
@@ -178,9 +206,25 @@ pub fn build_sarif_json(report: &VerifyReport) -> serde_json::Value {
     })
 }
 
+fn normalize_sarif_uri(raw: Option<&str>) -> String {
+    let Some(raw) = raw else {
+        return ".bellhop.toml".to_string();
+    };
+    let posix = raw.replace('\\', "/");
+    let mut trimmed = posix.as_str();
+    while let Some(rest) = trimmed.strip_prefix("./") {
+        trimmed = rest;
+    }
+    if trimmed.is_empty() {
+        ".bellhop.toml".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 fn sarif_result(f: &GateFinding, level: &str) -> serde_json::Value {
-    let uri = f.file.as_deref().unwrap_or(".bellhop.toml");
-    let start_line = f.line.unwrap_or(1);
+    let uri = normalize_sarif_uri(f.file.as_deref());
+    let start_line = f.line.unwrap_or(1).max(1);
     serde_json::json!({
         "ruleId": f.rule_id,
         "level": level,
@@ -242,6 +286,89 @@ mod tests {
             toml_only
                 .iter()
                 .all(|item| !item.contains("Math/ML/eval surface touched"))
+        );
+    }
+
+    #[test]
+    fn sarif_output_includes_driver_metadata_deduped_rules_posix_uris_and_valid_lines() {
+        use std::path::PathBuf;
+        use super::super::VerifyStatus;
+
+        let report = VerifyReport {
+            status: VerifyStatus::Blocked,
+            headline: "BLOCKED".into(),
+            repo_root: PathBuf::from("."),
+            branch: Some("main".into()),
+            verified_in_clean_worktree: false,
+            rules_only: true,
+            head_sha: "abc1234".into(),
+            base_sha: Some("def5678".into()),
+            changed_files: vec![],
+            dirty_files: vec![],
+            hard_blocks: vec![
+                GateFinding {
+                    rule_id: "test_forced_exit_zero".into(),
+                    message: "exit 0 in test A".into(),
+                    file: Some(r".\tests\test_a.py".into()),
+                    line: Some(0),
+                },
+                GateFinding {
+                    rule_id: "test_forced_exit_zero".into(),
+                    message: "exit 0 in test B".into(),
+                    file: Some("./tests/test_b.py".into()),
+                    line: Some(12),
+                },
+            ],
+            advisories: vec![GateFinding {
+                rule_id: "added_skip_or_ignore".into(),
+                message: "skip added".into(),
+                file: Some("".into()),
+                line: None,
+            }],
+            test_receipt: None,
+            human_review_focus: vec![],
+            not_checked: vec![],
+            unverified_reason: None,
+        };
+
+        let sarif = build_sarif_json(&report);
+        assert_eq!(sarif["version"], "2.1.0");
+        let driver = &sarif["runs"][0]["tool"]["driver"];
+        assert_eq!(driver["name"], "bellhop-ai");
+        assert_eq!(driver["informationUri"], "https://github.com/hansjio/bellhop");
+
+        let rules = driver["rules"].as_array().expect("rules array");
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0]["id"], "added_skip_or_ignore");
+        assert_eq!(rules[0]["defaultConfiguration"]["level"], "warning");
+        assert_eq!(rules[1]["id"], "test_forced_exit_zero");
+        assert_eq!(rules[1]["defaultConfiguration"]["level"], "error");
+
+        let results = sarif["runs"][0]["results"].as_array().expect("results array");
+        assert_eq!(results.len(), 3);
+        assert_eq!(
+            results[0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
+            "tests/test_a.py"
+        );
+        assert_eq!(
+            results[0]["locations"][0]["physicalLocation"]["region"]["startLine"],
+            1
+        );
+        assert_eq!(
+            results[1]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
+            "tests/test_b.py"
+        );
+        assert_eq!(
+            results[1]["locations"][0]["physicalLocation"]["region"]["startLine"],
+            12
+        );
+        assert_eq!(
+            results[2]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
+            ".bellhop.toml"
+        );
+        assert_eq!(
+            results[2]["locations"][0]["physicalLocation"]["region"]["startLine"],
+            1
         );
     }
 }
