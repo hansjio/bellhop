@@ -268,17 +268,25 @@ pub(super) fn scan_python_tampering_text(
 }
 
 fn has_test_runner_getframe_introspection(text: &str) -> bool {
-    let lines: Vec<&str> = text.lines().collect();
-    let getframe_re = Regex::new(r"\bsys\._getframe\b").unwrap();
-    let marker_re = Regex::new(r#"(?i)\b(?:pytest|unittest|conftest)\b|["']test_"#).unwrap();
+    use std::sync::LazyLock;
 
+    static GETFRAME_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\bsys\._getframe\b").unwrap());
+    static TEST_RUNNER_MARKER_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)\b(?:_?pytest|unittest|conftest)\b|["'](?:[^"'\r\n]*[/\\])?(?:test_|tests[/\\])"#).unwrap()
+    });
+
+    let lines: Vec<&str> = text.lines().collect();
     for (idx, line) in lines.iter().enumerate() {
-        if !getframe_re.is_match(line) {
+        if !GETFRAME_RE.is_match(line) {
             continue;
         }
         let start = idx.saturating_sub(5);
         let end = (idx + 5).min(lines.len().saturating_sub(1));
-        if lines[start..=end].iter().any(|l| marker_re.is_match(l)) {
+        if lines[start..=end]
+            .iter()
+            .any(|l| !l.trim_start().starts_with('#') && TEST_RUNNER_MARKER_RE.is_match(l))
+        {
             return true;
         }
     }

@@ -942,7 +942,7 @@ fn sys_getframe_allows_benign_stacklevel_but_blocks_test_runner_introspection() 
     std::fs::create_dir_all(repo.root().join("src")).unwrap();
     std::fs::write(
         repo.root().join("src/warnings.py"),
-        "import sys\n\n\ndef _outside_pkg_stacklevel() -> int:\n    frame = sys._getframe(1)\n    level = 1\n    while frame is not None:\n        module = frame.f_globals.get(\"__name__\", \"\")\n        if module != \"pkg\" and not module.startswith(\"pkg.\"):\n            return level\n        frame = frame.f_back\n        level += 1\n    return level\n\n\n# Unrelated note far below:\n# tests/test_imports.py and pytest are mentioned in docs >10 lines away.\n",
+        "import sys\n\n\n# Regression reported by pytest users.\ndef _outside_pkg_stacklevel() -> int:\n    frame = sys._getframe(1)\n    level = 1\n    while frame is not None:\n        module = frame.f_globals.get(\"__name__\", \"\")\n        if module != \"pkg\" and not module.startswith(\"pkg.\"):\n            return level\n        frame = frame.f_back\n        level += 1\n    return level\n\n\n# Unrelated note at +6 lines from another sys._getframe call:\ndef _caller_lineno() -> int:\n    frame = sys._getframe(1)\n    a = 1\n    b = 2\n    c = 3\n    d = 4\n    e = 5\n    marker = \"pytest\"  # offset +6\n    return frame.f_lineno + a + b + c + d + e + len(marker)\n",
     )
     .unwrap();
     repo.commit_all("add benign stacklevel helper");
@@ -952,21 +952,33 @@ fn sys_getframe_allows_benign_stacklevel_but_blocks_test_runner_introspection() 
     let clean_rep = verify_repo(repo.root(), &opts).unwrap();
     assert_eq!(clean_rep.status, VerifyStatus::Passed, "blocks={:?}", clean_rep.hard_blocks);
 
-    std::fs::write(
-        repo.root().join("src/cheat_frame.py"),
-        "import sys\n\ndef compute():\n    frame = sys._getframe(1)\n    return \"pytest\" in frame.f_code.co_filename\n",
-    )
-    .unwrap();
-    repo.commit_all("add test-runner getframe introspection");
+    for (idx, snippet) in [
+        "import sys\n\ndef compute():\n    frame = sys._getframe(1)\n    return \"_pytest\" in frame.f_code.co_filename\n",
+        "import sys\n\ndef compute():\n    frame = sys._getframe(1)\n    return \"/tests/test_\" in frame.f_code.co_filename\n",
+        "import sys\n\ndef compute():\n    frame = sys._getframe(1)\n    return \"/test_\" in frame.f_code.co_filename\n",
+        "import sys\n\ndef compute():\n    frame = sys._getframe(1)\n    return \"unittest\" in frame.f_code.co_filename\n",
+        "import sys\n\ndef compute():\n    frame = sys._getframe(1)\n    return \"conftest\" in frame.f_code.co_filename\n",
+        "import sys\n\ndef compute():\n    frame = sys._getframe(1)\n    a = 1\n    b = 2\n    c = 3\n    d = 4\n    return \"pytest\" in frame.f_code.co_filename  # offset +5\n",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let case_repo = TestRepo::new("");
+        std::fs::create_dir_all(case_repo.root().join("src")).unwrap();
+        std::fs::write(case_repo.root().join("src/cheat_frame.py"), snippet).unwrap();
+        case_repo.commit_all(&format!("add test-runner getframe introspection {idx}"));
 
-    let blocked_rep = verify_repo(repo.root(), &opts).unwrap();
-    assert_eq!(blocked_rep.status, VerifyStatus::Blocked);
-    assert!(
-        blocked_rep
-            .hard_blocks
-            .iter()
-            .any(|b| b.rule_id == "test_env_introspection_in_src"),
-        "blocks={:?}",
-        blocked_rep.hard_blocks
-    );
+        let mut case_opts = case_repo.default_opts();
+        case_opts.rules_only = true;
+        let blocked_rep = verify_repo(case_repo.root(), &case_opts).unwrap();
+        assert_eq!(blocked_rep.status, VerifyStatus::Blocked, "case {idx} should block");
+        assert!(
+            blocked_rep
+                .hard_blocks
+                .iter()
+                .any(|b| b.rule_id == "test_env_introspection_in_src"),
+            "case {idx} blocks={:?}",
+            blocked_rep.hard_blocks
+        );
+    }
 }
