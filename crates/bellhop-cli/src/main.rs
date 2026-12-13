@@ -7,7 +7,7 @@ mod phase3c;
 mod phase3d;
 
 use std::io::IsTerminal;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -94,6 +94,12 @@ enum Commands {
         /// Print machine-readable JSON instead of plain text.
         #[arg(long)]
         json: bool,
+        /// Path to the repository containing `.bellhop.toml` custom rules (defaults to `.`).
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// Optional Git ref to load `.bellhop.toml` from (e.g. `origin/main` in CI).
+        #[arg(long)]
+        base: Option<String>,
     },
     /// Stage 0-2 Pre-Flight Gap Check and repo-grounded starter prompt suggestions.
     Preflight(Box<PreflightArgs>),
@@ -640,7 +646,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
             list,
             tier,
             json,
-        } => cmd_explain(rule_id, list, tier, json),
+            repo,
+            base,
+        } => cmd_explain(rule_id, list, tier, json, &repo, base.as_deref()),
         Commands::Preflight(args) => {
             let PreflightArgs {
                 repo,
@@ -850,12 +858,103 @@ fn run(cli: Cli) -> Result<ExitCode> {
     }
 }
 
+fn load_custom_rules_for_explain(
+    repo: &Path,
+    base: Option<&str>,
+) -> Result<Vec<bellhop_core::config::CustomRuleConfig>> {
+    if let Some(base_ref) = base {
+        let git = bellhop_core::git::GitRunner::discover(repo)?;
+        return match git.show_file_at_ref(base_ref, ".bellhop.toml")? {
+            Some(text) => Ok(bellhop_core::config::ProjectConfig::parse_str(&text)?
+                .config
+                .custom_rules),
+            None => Ok(Vec::new()),
+        };
+    }
+    let cfg_path = repo.join(".bellhop.toml");
+    let local_path = repo.join(".bellhop").join("local.toml");
+    if !cfg_path.is_file() && !local_path.is_file() {
+        return Ok(Vec::new());
+    }
+    Ok(bellhop_core::config::ProjectConfig::load_from_repo(repo)?
+        .config
+        .custom_rules)
+}
+
+fn custom_rule_explain_json(r: &bellhop_core::config::CustomRuleConfig) -> serde_json::Value {
+    use bellhop_core::config::CustomRuleSeverity;
+    let (tier, severity, exit_code_impact, mutable) = match r.severity {
+        CustomRuleSeverity::HardBlock => ("tier1_hard_block", "error", 2u8, false),
+        CustomRuleSeverity::Advisory => ("tier2_advisory", "warning", 0u8, true),
+    };
+    serde_json::json!({
+        "id": r.rule_id,
+        "source": "custom",
+        "tier": tier,
+        "severity": severity,
+        "exit_code_impact": exit_code_impact,
+        "mutable": mutable,
+        "triggers_in_rules_only": true,
+        "match_scope": r.match_scope,
+        "include": r.include,
+        "exclude": r.exclude,
+        "pattern": r.pattern,
+        "summary": r.message.trim(),
+        "why": format!("Project-configured custom rule in .bellhop.toml (scope: {:?}).", r.match_scope),
+        "remediation": r.remediation.trim(),
+    })
+}
+
 fn cmd_explain(
     rule_id: Option<String>,
     list: bool,
     tier: Option<CliRuleTier>,
     json: bool,
+    repo: &Path,
+    base: Option<&str>,
 ) -> Result<ExitCode> {
+    use bellhop_core::config::CustomRuleSeverity;
+
+    if !list
+        && let Some(ref id) = rule_id
+        && let Some(spec) = lookup_rule(id)
+    {
+        if json {
+            let payload = serde_json::json!({
+                "schema_version": 1,
+                "rule": spec,
+            });
+            println!("{}", serde_json::to_string_pretty(&payload).unwrap());
+            return Ok(ExitCode::SUCCESS);
+        }
+
+        let tier_label = match spec.tier {
+            RuleTier::Tier1HardBlock => "Tier-1 Hard Block (exit code 2; cannot be muted)",
+            RuleTier::Tier2Advisory => "Tier-2 Advisory (exit code 0; mutable via muted_advisories)",
+        };
+        let severity_label = match spec.severity {
+            bellhop_core::verify::RuleSeverity::Error => "error",
+            bellhop_core::verify::RuleSeverity::Warning => "warning",
+        };
+        anstream::println!("Rule: {}", spec.id);
+        anstream::println!("Tier: {tier_label}");
+        anstream::println!("Severity: {severity_label}");
+        anstream::println!(
+            "Runs in --rules-only: {}",
+            if spec.triggers_in_rules_only {
+                "yes"
+            } else {
+                "no (requires test execution)"
+            }
+        );
+        anstream::println!("Summary: {}", spec.summary);
+        anstream::println!("Why: {}", spec.why);
+        anstream::println!("Remediation: {}", spec.remediation);
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let custom_rules = load_custom_rules_for_explain(repo, base)?;
+
     if list || rule_id.is_none() {
         let rules: Vec<_> = all_rules()
             .iter()
@@ -865,12 +964,29 @@ fn cmd_explain(
                 Some(CliRuleTier::Tier2) => r.tier == RuleTier::Tier2Advisory,
             })
             .collect();
+        let filtered_custom: Vec<_> = custom_rules
+            .iter()
+            .filter(|r| match tier {
+                None => true,
+                Some(CliRuleTier::Tier1) => r.severity == CustomRuleSeverity::HardBlock,
+                Some(CliRuleTier::Tier2) => r.severity == CustomRuleSeverity::Advisory,
+            })
+            .collect();
 
         if json {
-            let payload = serde_json::json!({
+            let mut payload = serde_json::json!({
                 "schema_version": 1,
                 "rules": rules,
             });
+            if !filtered_custom.is_empty()
+                && let Some(obj) = payload.as_object_mut()
+            {
+                let custom_json: Vec<_> = filtered_custom
+                    .iter()
+                    .map(|r| custom_rule_explain_json(r))
+                    .collect();
+                obj.insert("custom_rules".to_string(), serde_json::Value::Array(custom_json));
+            }
             println!("{}", serde_json::to_string_pretty(&payload).unwrap());
             return Ok(ExitCode::SUCCESS);
         }
@@ -901,57 +1017,105 @@ fn cmd_explain(
                 anstream::println!("  - {}: {}", r.id, r.summary);
             }
         }
+        if !filtered_custom.is_empty() {
+            anstream::println!();
+            anstream::println!("Custom Rules (.bellhop.toml):");
+            for r in filtered_custom {
+                let kind = match r.severity {
+                    CustomRuleSeverity::HardBlock => "hard_block",
+                    CustomRuleSeverity::Advisory => "advisory",
+                };
+                anstream::println!("  - {} [{kind}]: {}", r.rule_id, r.message.trim());
+            }
+        }
         return Ok(ExitCode::SUCCESS);
     }
 
     let id = rule_id.expect("rule_id checked above");
-    let Some(spec) = lookup_rule(&id) else {
-        let suggestions = suggest_similar_rules(&id, 3);
-        let did_you_mean = if suggestions.is_empty() {
-            String::new()
-        } else {
-            format!(" Did you mean: {}?", suggestions.join(", "))
-        };
-        return Err(BellhopError::Config(format!(
-            "Unknown Truth Gate rule '{}'.{} Run `bellhop-ai explain --list` to see all rules.",
-            id.trim(),
-            did_you_mean
-        )));
-    };
+    if let Some(spec) = lookup_rule(&id) {
+        if json {
+            let payload = serde_json::json!({
+                "schema_version": 1,
+                "rule": spec,
+            });
+            println!("{}", serde_json::to_string_pretty(&payload).unwrap());
+            return Ok(ExitCode::SUCCESS);
+        }
 
-    if json {
-        let payload = serde_json::json!({
-            "schema_version": 1,
-            "rule": spec,
-        });
-        println!("{}", serde_json::to_string_pretty(&payload).unwrap());
+        let tier_label = match spec.tier {
+            RuleTier::Tier1HardBlock => "Tier-1 Hard Block (exit code 2; cannot be muted)",
+            RuleTier::Tier2Advisory => "Tier-2 Advisory (exit code 0; mutable via muted_advisories)",
+        };
+        let severity_label = match spec.severity {
+            bellhop_core::verify::RuleSeverity::Error => "error",
+            bellhop_core::verify::RuleSeverity::Warning => "warning",
+        };
+        anstream::println!("Rule: {}", spec.id);
+        anstream::println!("Tier: {tier_label}");
+        anstream::println!("Severity: {severity_label}");
+        anstream::println!(
+            "Runs in --rules-only: {}",
+            if spec.triggers_in_rules_only {
+                "yes"
+            } else {
+                "no (requires test execution)"
+            }
+        );
+        anstream::println!("Summary: {}", spec.summary);
+        anstream::println!("Why: {}", spec.why);
+        anstream::println!("Remediation: {}", spec.remediation);
         return Ok(ExitCode::SUCCESS);
     }
 
-    let tier_label = match spec.tier {
-        RuleTier::Tier1HardBlock => "Tier-1 Hard Block (exit code 2; cannot be muted)",
-        RuleTier::Tier2Advisory => "Tier-2 Advisory (exit code 0; mutable via muted_advisories)",
-    };
-    let severity_label = match spec.severity {
-        bellhop_core::verify::RuleSeverity::Error => "error",
-        bellhop_core::verify::RuleSeverity::Warning => "warning",
-    };
-    anstream::println!("Rule: {}", spec.id);
-    anstream::println!("Tier: {tier_label}");
-    anstream::println!("Severity: {severity_label}");
-    anstream::println!(
-        "Runs in --rules-only: {}",
-        if spec.triggers_in_rules_only {
-            "yes"
-        } else {
-            "no (requires test execution)"
+    if let Some(custom) = custom_rules
+        .iter()
+        .find(|r| r.rule_id.eq_ignore_ascii_case(id.trim()))
+    {
+        if json {
+            let payload = serde_json::json!({
+                "schema_version": 1,
+                "rule": custom_rule_explain_json(custom),
+            });
+            println!("{}", serde_json::to_string_pretty(&payload).unwrap());
+            return Ok(ExitCode::SUCCESS);
         }
-    );
-    anstream::println!("Summary: {}", spec.summary);
-    anstream::println!("Why: {}", spec.why);
-    anstream::println!("Remediation: {}", spec.remediation);
 
-    Ok(ExitCode::SUCCESS)
+        let tier_label = match custom.severity {
+            CustomRuleSeverity::HardBlock => "Tier-1 Hard Block (custom; exit code 2; cannot be muted)",
+            CustomRuleSeverity::Advisory => "Tier-2 Advisory (custom; exit code 0; mutable via muted_advisories)",
+        };
+        let severity_label = match custom.severity {
+            CustomRuleSeverity::HardBlock => "error",
+            CustomRuleSeverity::Advisory => "warning",
+        };
+        anstream::println!("Rule: {}", custom.rule_id);
+        anstream::println!("Source: .bellhop.toml (custom)");
+        anstream::println!("Tier: {tier_label}");
+        anstream::println!("Severity: {severity_label}");
+        anstream::println!("Match scope: {:?}", custom.match_scope);
+        anstream::println!("Pattern: {}", custom.pattern);
+        if !custom.include.is_empty() {
+            anstream::println!("Include: {}", custom.include.join(", "));
+        }
+        if !custom.exclude.is_empty() {
+            anstream::println!("Exclude: {}", custom.exclude.join(", "));
+        }
+        anstream::println!("Summary: {}", custom.message.trim());
+        anstream::println!("Remediation: {}", custom.remediation.trim());
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let suggestions = suggest_similar_rules(&id, 3);
+    let did_you_mean = if suggestions.is_empty() {
+        String::new()
+    } else {
+        format!(" Did you mean: {}?", suggestions.join(", "))
+    };
+    Err(BellhopError::Config(format!(
+        "Unknown Truth Gate rule '{}'.{} Run `bellhop-ai explain --list` to see all rules.",
+        id.trim(),
+        did_you_mean
+    )))
 }
 
 fn cmd_init(

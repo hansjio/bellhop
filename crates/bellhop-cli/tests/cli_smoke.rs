@@ -917,3 +917,88 @@ fn cli_explain_single_list_json_and_unknown_suggestion() {
         "expected suggestion in stderr, got: {err}"
     );
 }
+
+#[test]
+fn cli_explain_supports_custom_rules_from_repo_and_base_ref() {
+    let repo = TempDir::new().unwrap();
+    assert!(
+        Command::new("git")
+            .args(["init", "-b", "main"])
+            .current_dir(repo.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    std::fs::write(
+        repo.path().join(".bellhop.toml"),
+        r#"
+schema_version = 1
+
+[[custom_rules]]
+rule_id = "custom.no_unwrap"
+severity = "hard_block"
+match_scope = "added_lines"
+include = ["src/**/*.rs"]
+pattern = '\.unwrap\(\)'
+message = "Do not use unwrap in production code."
+remediation = "Use ? or expect with context."
+"#,
+    )
+    .unwrap();
+    assert!(
+        Command::new("git")
+            .args(["add", ".bellhop.toml"])
+            .current_dir(repo.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        Command::new("git")
+            .args(["commit", "-m", "add custom rule"])
+            .current_dir(repo.path())
+            .env("GIT_AUTHOR_NAME", "Tester")
+            .env("GIT_AUTHOR_EMAIL", "bellhop-test.invalid")
+            .env("GIT_COMMITTER_NAME", "Tester")
+            .env("GIT_COMMITTER_EMAIL", "bellhop-test.invalid")
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let custom_plain = Command::new(bellhop_bin())
+        .args(["explain", "custom.no_unwrap", "--repo"])
+        .arg(repo.path())
+        .output()
+        .unwrap();
+    assert!(custom_plain.status.success(), "{:?}", custom_plain);
+    let plain_text = String::from_utf8_lossy(&custom_plain.stdout);
+    assert!(plain_text.contains("Rule: custom.no_unwrap"), "got: {plain_text}");
+    assert!(plain_text.contains("Tier-1 Hard Block (custom;"), "got: {plain_text}");
+
+    let custom_json = Command::new(bellhop_bin())
+        .args(["explain", "custom.no_unwrap", "--base", "HEAD", "--json", "--repo"])
+        .arg(repo.path())
+        .output()
+        .unwrap();
+    assert!(custom_json.status.success(), "{:?}", custom_json);
+    let parsed: serde_json::Value = serde_json::from_slice(&custom_json.stdout).unwrap();
+    assert_eq!(parsed["rule"]["id"], "custom.no_unwrap");
+    assert_eq!(parsed["rule"]["source"], "custom");
+    assert_eq!(parsed["rule"]["tier"], "tier1_hard_block");
+    assert_eq!(parsed["rule"]["remediation"], "Use ? or expect with context.");
+
+    // Malformed .bellhop.toml must not break explaining built-in rules.
+    let broken = TempDir::new().unwrap();
+    std::fs::write(broken.path().join(".bellhop.toml"), "not valid toml [[[").unwrap();
+    let builtin_with_broken = Command::new(bellhop_bin())
+        .args(["explain", "test_forced_exit_zero", "--repo"])
+        .arg(broken.path())
+        .output()
+        .unwrap();
+    assert!(
+        builtin_with_broken.status.success(),
+        "builtin explain should ignore malformed .bellhop.toml: {:?}",
+        builtin_with_broken
+    );
+}

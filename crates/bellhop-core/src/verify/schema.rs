@@ -417,12 +417,22 @@ mod tests {
             rules_only: true,
             branch: None,
             base_sha: None,
-            hard_blocks: vec![GateFinding::hard_block(
-                "test_forced_exit_zero",
-                "exit 0".into(),
-                Some("tests/test_a.py".into()),
-                None,
-            )],
+            hard_blocks: vec![
+                GateFinding::hard_block(
+                    "test_forced_exit_zero",
+                    "exit 0".into(),
+                    Some("tests/test_a.py".into()),
+                    None,
+                ),
+                GateFinding::custom(
+                    "custom.forbid_unwrap".into(),
+                    crate::verify::RuleTier::Tier1HardBlock,
+                    "Unwrap banned.".into(),
+                    Some("src/lib.rs".into()),
+                    Some(2),
+                    "Use `?` instead.".into(),
+                ),
+            ],
             test_receipt: None,
             ..passed_with_receipt.clone()
         };

@@ -5,6 +5,7 @@
 
 mod catch_rate;
 mod checks;
+mod custom_rules;
 mod fpr;
 mod golang;
 mod js_ts;
@@ -109,6 +110,30 @@ impl GateFinding {
             file,
             line,
         )
+    }
+
+    /// Construct a custom-rule finding without looking up a built-in catalog entry.
+    pub fn custom(
+        rule_id: String,
+        tier: RuleTier,
+        message: String,
+        file: Option<String>,
+        line: Option<usize>,
+        remediation: String,
+    ) -> Self {
+        let severity = match tier {
+            RuleTier::Tier1HardBlock => RuleSeverity::Error,
+            RuleTier::Tier2Advisory => RuleSeverity::Warning,
+        };
+        Self {
+            rule_id,
+            tier,
+            severity,
+            message,
+            file,
+            line: line.filter(|&n| n >= 1),
+            remediation,
+        }
     }
 
     fn with_tier(
@@ -417,6 +442,21 @@ fn verify_staged_inner(repo_path: &Path, opts: &VerifyOptions) -> Result<VerifyR
     if staged_diff.status_code == 0 {
         let diff_text = String::from_utf8_lossy(&staged_diff.stdout);
         checks::scan_diff_text_heuristics(&diff_text, &cfg, &mut advisories);
+        if !cfg.custom_rules.is_empty() {
+            custom_rules::evaluate_custom_rules_on_diff(
+                &cfg.custom_rules,
+                &changed_files,
+                &diff_text,
+                &cfg,
+                &mut hard_blocks,
+                &mut advisories,
+            )?;
+        }
+    } else if !cfg.custom_rules.is_empty() {
+        return Err(BellhopError::Git(format!(
+            "git diff --cached -U0 failed: {}",
+            staged_diff.stderr.trim()
+        )));
     }
 
     let status = if hard_blocks.is_empty() {
@@ -653,6 +693,45 @@ fn verify_repo_inner(
             &head_sha,
             &changed_files,
             &cfg,
+            &mut advisories,
+        )?;
+    }
+    if !cfg.custom_rules.is_empty() {
+        let custom_paths = collect_custom_rule_paths(
+            &git,
+            base_sha.as_deref(),
+            &head_sha,
+            &dirty_files,
+            opts.allow_dirty,
+        )?;
+        let has_added_lines = cfg
+            .custom_rules
+            .iter()
+            .any(|r| r.match_scope == crate::config::CustomRuleMatchScope::AddedLines);
+        let mut custom_diff = String::new();
+        if has_added_lines {
+            let committed_diff = if let Some(base) = &base_sha {
+                git.run_checked(&["diff", "-U0", "--no-renames", &format!("{base}..{head_sha}")])?
+            } else if head_sha != "UNBORN" {
+                git.run_checked(&["show", "--format=", "-U0", "--no-renames", &head_sha])?
+            } else {
+                String::new()
+            };
+            append_diff_chunk(&mut custom_diff, &committed_diff);
+            if opts.allow_dirty {
+                let staged_diff =
+                    git.run_checked(&["diff", "--cached", "-U0", "--no-renames"])?;
+                append_diff_chunk(&mut custom_diff, &staged_diff);
+                let unstaged_diff = git.run_checked(&["diff", "-U0", "--no-renames"])?;
+                append_diff_chunk(&mut custom_diff, &unstaged_diff);
+            }
+        }
+        custom_rules::evaluate_custom_rules_on_diff(
+            &cfg.custom_rules,
+            &custom_paths,
+            &custom_diff,
+            &cfg,
+            &mut hard_blocks,
             &mut advisories,
         )?;
     }
@@ -998,23 +1077,88 @@ fn execute_trusted_tests(
     Ok(Some(receipt))
 }
 
+fn append_diff_chunk(buf: &mut String, chunk: &str) {
+    if chunk.is_empty() {
+        return;
+    }
+    if !buf.is_empty() && !buf.ends_with('\n') {
+        buf.push('\n');
+    }
+    buf.push_str(chunk);
+}
+
+fn collect_nul_paths(git: &GitRunner, args: &[&str], out: &mut BTreeSet<String>) -> Result<()> {
+    let raw = git.run_raw(args)?;
+    if raw.status_code != 0 {
+        return Err(BellhopError::Git(format!(
+            "git {} failed: {}",
+            args.join(" "),
+            raw.stderr.trim()
+        )));
+    }
+    for item in raw.stdout.split(|&b| b == 0).filter(|s| !s.is_empty()) {
+        let norm = String::from_utf8_lossy(item).replace('\\', "/");
+        if !checks::is_scratch_path(&norm) {
+            out.insert(norm);
+        }
+    }
+    Ok(())
+}
+
+fn collect_custom_rule_paths(
+    git: &GitRunner,
+    base_sha: Option<&str>,
+    head_sha: &str,
+    dirty_files: &[String],
+    allow_dirty: bool,
+) -> Result<Vec<String>> {
+    let mut paths = BTreeSet::new();
+    if let Some(base) = base_sha {
+        let range = format!("{base}..{head_sha}");
+        collect_nul_paths(git, &["diff", "--name-only", "-z", "--no-renames", &range], &mut paths)?;
+    } else if head_sha != "UNBORN" {
+        collect_nul_paths(
+            git,
+            &["show", "--format=", "--name-only", "-z", "--no-renames", head_sha],
+            &mut paths,
+        )?;
+    }
+    if allow_dirty {
+        collect_nul_paths(
+            git,
+            &["diff", "--cached", "--name-only", "-z", "--no-renames"],
+            &mut paths,
+        )?;
+        collect_nul_paths(git, &["diff", "--name-only", "-z", "--no-renames"], &mut paths)?;
+        for f in dirty_files {
+            if !checks::is_scratch_path(f) {
+                paths.insert(f.replace('\\', "/"));
+            }
+        }
+    }
+    Ok(paths.into_iter().collect())
+}
+
 fn resolve_base_ref(git: &GitRunner, repo_root: &Path, opts: &VerifyOptions) -> Result<Option<String>> {
     if let Some(b) = &opts.base_ref
         && !b.trim().is_empty()
     {
         return Ok(Some(b.trim().to_string()));
     }
-    if opts.ci_mode
-        && let Ok(gh_base) = std::env::var("GITHUB_BASE_REF")
-        && !gh_base.trim().is_empty()
-    {
-        let origin_ref = format!("origin/{}", gh_base.trim());
-        if git.resolve_ref(&origin_ref).is_ok() {
-            return Ok(Some(origin_ref));
+    if opts.ci_mode {
+        if let Ok(gh_base) = std::env::var("GITHUB_BASE_REF")
+            && !gh_base.trim().is_empty()
+        {
+            let origin_ref = format!("origin/{}", gh_base.trim());
+            if git.resolve_ref(&origin_ref).is_ok() {
+                return Ok(Some(origin_ref));
+            }
+            if git.resolve_ref(gh_base.trim()).is_ok() {
+                return Ok(Some(gh_base.trim().to_string()));
+            }
         }
-        if git.resolve_ref(gh_base.trim()).is_ok() {
-            return Ok(Some(gh_base.trim().to_string()));
-        }
+        // Never fall back to untrusted worktree `.bellhop/active-spec.json` in `--ci` mode.
+        return Ok(None);
     }
     let active_spec = repo_root.join(".bellhop").join("active-spec.json");
     if active_spec.is_file()
@@ -1034,16 +1178,19 @@ fn load_config_for_gate(
     base_ref: Option<&str>,
     ci_mode: bool,
 ) -> Result<crate::config::LoadedProjectConfig> {
-    if ci_mode && let Some(base) = base_ref {
-        match git.show_file_at_ref(base, ".bellhop.toml")? {
-            Some(text) => return ProjectConfig::parse_str(&text),
-            None => {
-                return Ok(crate::config::LoadedProjectConfig {
-                    config: ProjectConfig::default(),
-                    warnings: Vec::new(),
-                });
-            }
-        }
+    if ci_mode {
+        let Some(base) = base_ref else {
+            return Err(BellhopError::Config(
+                "`--ci` mode requires a trusted base ref (pass `--base <ref>` or set `GITHUB_BASE_REF`) so `.bellhop.toml` is never loaded from untrusted PR head.".into(),
+            ));
+        };
+        return match git.show_file_at_ref(base, ".bellhop.toml")? {
+            Some(text) => ProjectConfig::parse_str(&text),
+            None => Ok(crate::config::LoadedProjectConfig {
+                config: ProjectConfig::default(),
+                warnings: Vec::new(),
+            }),
+        };
     }
     ProjectConfig::load_from_repo(repo_root)
 }

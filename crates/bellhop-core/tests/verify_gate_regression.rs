@@ -982,3 +982,314 @@ fn sys_getframe_allows_benign_stacklevel_but_blocks_test_runner_introspection() 
         );
     }
 }
+
+#[test]
+fn custom_rules_enforce_base_only_in_ci_staged_head_only_and_emit_valid_sarif_and_json() {
+    let repo = TestRepo::new("");
+    std::fs::create_dir_all(repo.root().join("src")).unwrap();
+    std::fs::write(
+        repo.root().join(".bellhop.toml"),
+        r#"
+schema_version = 1
+test_command = "git --version"
+
+[[custom_rules]]
+rule_id = "custom.no_debug_print"
+severity = "advisory"
+match_scope = "added_lines"
+include = ["src/**/*.py"]
+pattern = '\bprint\s*\('
+message = "Debug print added to source."
+remediation = "Use structured logging instead."
+
+[[custom_rules]]
+rule_id = "custom.forbid_unwrap"
+severity = "hard_block"
+match_scope = "added_lines"
+include = ["src/**/*.rs"]
+pattern = '\.unwrap\(\)'
+message = "Unwrap banned in production Rust."
+remediation = "Propagate errors with `?` instead."
+"#,
+    )
+    .unwrap();
+    std::fs::write(repo.root().join("src/lib.rs"), "pub fn ok() -> i32 { 1 }\n").unwrap();
+    std::fs::write(repo.root().join("src/app.py"), "def ok():\n    return 1\n").unwrap();
+    repo.commit_all("base with custom_rules");
+
+    let base_sha = String::from_utf8(
+        std::process::Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(repo.root())
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let base_sha = base_sha.trim().to_string();
+
+    // PR branch removes custom_rules from .bellhop.toml and adds both violations.
+    std::fs::write(
+        repo.root().join(".bellhop.toml"),
+        "schema_version = 1\ntest_command = \"git --version\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.root().join("src/lib.rs"),
+        "pub fn ok() -> i32 {\n    Some(1).unwrap()\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.root().join("src/app.py"),
+        "def ok():\n    print('debug')\n    return 1\n",
+    )
+    .unwrap();
+    repo.commit_all("pr tries to delete custom_rules");
+
+    // 1. `--ci` without base_ref must fail closed (never fall back to worktree active-spec.json),
+    // even when GITHUB_BASE_REF=main is set in PR CI on a non-main branch.
+    let no_base_repo = TestRepo::new("");
+    assert!(
+        std::process::Command::new("git")
+            .args(["branch", "-m", "work"])
+            .current_dir(no_base_repo.root())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let head_sha = String::from_utf8(
+        std::process::Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(no_base_repo.root())
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    std::fs::create_dir_all(no_base_repo.root().join(".bellhop")).unwrap();
+    std::fs::write(
+        no_base_repo.root().join(".bellhop/active-spec.json"),
+        format!("{{\"base_sha\":\"{}\"}}", head_sha.trim()),
+    )
+    .unwrap();
+    let mut no_base_ci = no_base_repo.default_opts();
+    no_base_ci.ci_mode = true;
+    no_base_ci.base_ref = None;
+    no_base_ci.rules_only = true;
+    let err = verify_repo(no_base_repo.root(), &no_base_ci).unwrap_err();
+    assert!(err.to_string().contains("trusted base ref"), "got: {err}");
+
+    // 2. `--ci --base <base>` enforces base branch custom_rules and writes SARIF.
+    let sarif_path = repo.root().join(".bellhop/custom.sarif");
+    let mut ci_opts = repo.default_opts();
+    ci_opts.ci_mode = true;
+    ci_opts.base_ref = Some(base_sha);
+    ci_opts.rules_only = true;
+    ci_opts.sarif_out = Some(sarif_path.clone());
+    let ci_rep = verify_repo(repo.root(), &ci_opts).unwrap();
+    assert_eq!(ci_rep.status, VerifyStatus::Blocked);
+    assert!(
+        ci_rep
+            .hard_blocks
+            .iter()
+            .any(|b| b.rule_id == "custom.forbid_unwrap" && b.line == Some(2)),
+        "hard_blocks={:?}",
+        ci_rep.hard_blocks
+    );
+    assert!(
+        ci_rep
+            .advisories
+            .iter()
+            .any(|a| a.rule_id == "custom.no_debug_print" && a.line == Some(2)),
+        "advisories={:?}",
+        ci_rep.advisories
+    );
+
+    // Validate JSON v1 finding fields.
+    let rep_val = serde_json::to_value(&ci_rep).unwrap();
+    assert_eq!(rep_val["schema_version"], 1);
+    assert_eq!(rep_val["status"], "BLOCKED");
+    let custom_block = rep_val["hard_blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["rule_id"] == "custom.forbid_unwrap")
+        .expect("custom.forbid_unwrap in hard_blocks");
+    assert_eq!(custom_block["tier"], "tier1_hard_block");
+    assert_eq!(custom_block["severity"], "error");
+    assert_eq!(
+        custom_block["remediation"],
+        "Propagate errors with `?` instead."
+    );
+
+    // Validate SARIF metadata for custom rules.
+    let sarif_text = std::fs::read_to_string(&sarif_path).unwrap();
+    let sarif_json: serde_json::Value = serde_json::from_str(&sarif_text).unwrap();
+    let sarif_rules = sarif_json["runs"][0]["tool"]["driver"]["rules"]
+        .as_array()
+        .unwrap();
+    let unwrap_rule = sarif_rules
+        .iter()
+        .find(|r| r["id"] == "custom.forbid_unwrap")
+        .unwrap();
+    assert_eq!(
+        unwrap_rule["shortDescription"]["text"],
+        "Unwrap banned in production Rust."
+    );
+    assert_eq!(
+        unwrap_rule["help"]["text"],
+        "Propagate errors with `?` instead."
+    );
+    assert_eq!(unwrap_rule["defaultConfiguration"]["level"], "error");
+}
+
+#[test]
+fn custom_rules_staged_mode_uses_head_config_only() {
+    let repo = TestRepo::new("");
+    std::fs::create_dir_all(repo.root().join("src")).unwrap();
+    std::fs::write(
+        repo.root().join(".bellhop.toml"),
+        r#"
+schema_version = 1
+
+[[custom_rules]]
+rule_id = "custom.no_todo"
+severity = "hard_block"
+match_scope = "added_lines"
+pattern = 'TODO_BLOCKED'
+message = "TODO_BLOCKED marker not allowed."
+remediation = "Resolve TODO_BLOCKED before committing."
+"#,
+    )
+    .unwrap();
+    std::fs::write(repo.root().join("src/main.rs"), "fn main() {}\n").unwrap();
+    repo.commit_all("head with custom rule");
+
+    // Working-tree .bellhop.toml removes custom rule, but staged check must still enforce HEAD's rule.
+    std::fs::write(repo.root().join(".bellhop.toml"), "schema_version = 1\n").unwrap();
+    std::fs::write(
+        repo.root().join("src/main.rs"),
+        "fn main() {\n    // TODO_BLOCKED\n}\n",
+    )
+    .unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .args(["add", "src/main.rs"])
+            .current_dir(repo.root())
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let mut staged_opts = repo.default_opts();
+    staged_opts.rules_only = true;
+    staged_opts.staged = true;
+    let rep = verify_repo(repo.root(), &staged_opts).unwrap();
+    assert_eq!(rep.status, VerifyStatus::Blocked);
+    assert!(
+        rep.hard_blocks
+            .iter()
+            .any(|b| b.rule_id == "custom.no_todo" && b.line == Some(2)),
+        "hard_blocks={:?}",
+        rep.hard_blocks
+    );
+
+    // `--allow-dirty --base HEAD` must also catch staged-only additions (once working-tree config is restored).
+    assert!(
+        std::process::Command::new("git")
+            .args(["checkout", "--", ".bellhop.toml"])
+            .current_dir(repo.root())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut dirty_opts = repo.default_opts();
+    dirty_opts.rules_only = true;
+    dirty_opts.allow_dirty = true;
+    dirty_opts.base_ref = Some("HEAD".to_string());
+    let dirty_rep = verify_repo(repo.root(), &dirty_opts).unwrap();
+    assert_eq!(dirty_rep.status, VerifyStatus::Blocked);
+    assert!(
+        dirty_rep
+            .hard_blocks
+            .iter()
+            .any(|b| b.rule_id == "custom.no_todo" && b.line == Some(2)),
+        "dirty hard_blocks={:?}",
+        dirty_rep.hard_blocks
+    );
+
+    // Even if an unstaged edit removes the staged violation from the working tree,
+    // `--allow-dirty --base HEAD` must still catch the staged addition.
+    std::fs::write(repo.root().join("src/main.rs"), "fn main() {}\n").unwrap();
+    let concealed_rep = verify_repo(repo.root(), &dirty_opts).unwrap();
+    assert_eq!(concealed_rep.status, VerifyStatus::Blocked);
+    assert!(
+        concealed_rep
+            .hard_blocks
+            .iter()
+            .any(|b| b.rule_id == "custom.no_todo" && b.line == Some(2)),
+        "concealed staged violation should still block: {:?}",
+        concealed_rep.hard_blocks
+    );
+}
+
+#[test]
+fn custom_rules_changed_paths_covers_no_base_commit_and_renames() {
+    let repo = TestRepo::new("");
+    std::fs::write(
+        repo.root().join(".bellhop.toml"),
+        r#"
+schema_version = 1
+
+[[custom_rules]]
+rule_id = "custom.restricted_path"
+severity = "hard_block"
+match_scope = "changed_paths"
+pattern = '(^|/)restricted\.txt$'
+message = "restricted.txt cannot be touched."
+remediation = "Remove restricted.txt changes."
+"#,
+    )
+    .unwrap();
+    repo.commit_all("base config");
+
+    // 1. Clean commit adding restricted.txt with base_ref = None -> Blocked.
+    std::fs::write(repo.root().join("restricted.txt"), "secret\n").unwrap();
+    repo.commit_all("add restricted");
+    let mut no_base_opts = repo.default_opts();
+    no_base_opts.rules_only = true;
+    no_base_opts.base_ref = None;
+    let rep1 = verify_repo(repo.root(), &no_base_opts).unwrap();
+    assert_eq!(rep1.status, VerifyStatus::Blocked);
+    assert!(
+        rep1.hard_blocks
+            .iter()
+            .any(|b| b.rule_id == "custom.restricted_path"),
+        "rep1={:?}",
+        rep1.hard_blocks
+    );
+
+    // 2. Rename restricted.txt -> renamed.txt; `--ci --base HEAD~1` must match original path.
+    assert!(
+        std::process::Command::new("git")
+            .args(["mv", "restricted.txt", "renamed.txt"])
+            .current_dir(repo.root())
+            .status()
+            .unwrap()
+            .success()
+    );
+    repo.commit_all("rename restricted");
+    let mut ci_opts = repo.default_opts();
+    ci_opts.rules_only = true;
+    ci_opts.ci_mode = true;
+    ci_opts.base_ref = Some("HEAD~1".to_string());
+    let rep2 = verify_repo(repo.root(), &ci_opts).unwrap();
+    assert_eq!(rep2.status, VerifyStatus::Blocked);
+    assert!(
+        rep2.hard_blocks
+            .iter()
+            .any(|b| b.rule_id == "custom.restricted_path" && b.file.as_deref() == Some("restricted.txt")),
+        "rep2={:?}",
+        rep2.hard_blocks
+    );
+}
