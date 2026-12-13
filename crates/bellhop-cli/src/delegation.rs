@@ -499,25 +499,29 @@ pub fn cmd_review(
 ) -> Result<ExitCode> {
     let (_, loaded) = GlobalConfig::load_or_default(None)?;
     let cfg = effective_config_for_repo(loaded.config, Some(&repo))?;
-    let excluded_families: Vec<String> = if let Some(name) = builder_provider.as_deref() {
-        cfg.providers
-            .get(name)
-            .map(|p| vec![canonical_model_family(p.kind, &p.model).to_string()])
-            .unwrap_or_default()
-    } else if let Some(meta) = GitRunner::discover(&repo)
+    let mut excluded_families: Vec<String> = GitRunner::discover(&repo)
         .ok()
         .and_then(|g| bellhop_core::worktree::read_worktree_meta(g.repo_root()))
-    {
-        let mut fams = meta.contributing_families;
-        if let Some(last) = meta.author_family
-            && !fams.iter().any(|f| f == &last)
-        {
-            fams.push(last);
+        .map(|meta| {
+            let mut fams = meta.contributing_families;
+            if let Some(last) = meta.author_family
+                && !fams.iter().any(|f| f == &last)
+            {
+                fams.push(last);
+            }
+            fams
+        })
+        .unwrap_or_default();
+
+    if let Some(name) = builder_provider.as_deref() {
+        let p = cfg.providers.get(name).ok_or_else(|| {
+            BellhopError::Config(format!("Unknown builder provider '{name}' in config.toml."))
+        })?;
+        let fam = canonical_model_family(p.kind, &p.model).to_string();
+        if !excluded_families.iter().any(|f| f == &fam) {
+            excluded_families.push(fam);
         }
-        fams
-    } else {
-        Vec::new()
-    };
+    }
     let excluded_refs: Vec<&str> = excluded_families.iter().map(String::as_str).collect();
 
     if dry_run {

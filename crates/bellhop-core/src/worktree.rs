@@ -322,7 +322,9 @@ impl WorktreeManager {
         }
 
         let msg = format!("wip(bellhop): {} ({})", validate_task_id(task_id)?, reason.trim());
-        wt_git.run_checked(&["commit", "-m", &msg])?;
+        let null_hooks = if cfg!(windows) { "NUL" } else { "/dev/null" };
+        let hooks_cfg = format!("core.hooksPath={null_hooks}");
+        wt_git.run_checked(&["-c", &hooks_cfg, "commit", "--no-verify", "-m", &msg])?;
         Ok(Some(wt_git.head_sha()?))
     }
 
@@ -723,7 +725,11 @@ mod tests {
         assert!(!committed_files.contains("prod.env"));
         assert!(!committed_files.contains(".env/token.txt"));
 
-        // 4. Staged deletions (git rm) checkpoint cleanly without pathspec errors.
+        // 4. Staged deletions (git rm) checkpoint cleanly without pathspec errors,
+        //    even when a failing pre-commit hook exists in .git/hooks/.
+        let hooks_dir = _dir.path().join(".git").join("hooks");
+        std::fs::create_dir_all(&hooks_dir).unwrap();
+        std::fs::write(hooks_dir.join("pre-commit"), "#!/bin/sh\nexit 1\n").unwrap();
         wt_git.run_checked(&["rm", "lib.txt"]).unwrap();
         let del_sha = mgr.commit_wip("T03", "staged deletion checkpoint").unwrap();
         assert!(del_sha.is_some());
