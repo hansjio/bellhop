@@ -17,7 +17,8 @@
   - Single static binary (<10 ms startup) clears synchronous hook budgets and avoids `VIRTUAL_ENV` leakage or `3.10` EOL.
   - Zero-C default build (native `git` CLI runner with `dunce::canonicalize` + `LC_ALL=C` + `-c gc.auto=0` rather than `git2`/`libgit2` or C `tree-sitter` grammars; `quick-xml >= 0.42` + `serde_json`; `process-wrap`/`windows-sys`; `oxc_parser` behind optional/pure-Rust trait; `msvc-crt-static = true` on Windows releases via `cargo-dist`).
   - `bellhop-core` links directly in-process into `v2.0`'s Desktop App with zero rewrites.
-- **Rejected Alternatives:** Python-only core; Go (cannot link in-process into Tauri/pure-Rust desktop UI); `git2`/C `tree-sitter` on default features (Windows MSVC C-build breakage).
+- **Opt-In Sidecar Boundary (2026-12-13):** Keep `bellhop-core`, `bellhop-cli`, native hooks, and the GitHub Action strictly pure Rust with zero ML runtimes or weights in the default CLI binary. Allow ML/NLI or semantic comment-hallucination checks only as opt-in external sidecars, `bellhop-ai advise`, or `eval/` harnesses communicating over versioned JSON (`verify --json` v1).
+- **Rejected Alternatives:** Python-only core; Go (cannot link in-process into Tauri/pure-Rust desktop UI); `git2`/C `tree-sitter` on default features (Windows MSVC C-build breakage); ML weights in the default CLI binary.
 
 ### D3. Integration Shape: CLI-First + Native Hooks + Minimal Skill + Optional 3-Tool MCP
 - **Decision:** Make the **`bellhop-ai` Rust CLI** the sole authoritative policy, billing, worktree, and verification engine. Pair it with:
@@ -49,6 +50,7 @@
 ### D5. Anti-Echo-Chamber, Refusal, & Git Attribution Policies
 - **Blind Cross-Family Review:** Strip worker narratives/reports before second review (`MARCH` information-asymmetry principle); pass only task spec, raw `git diff`, and raw host-run test output with an adversarial bug-hunting prompt. Never average away reviewer disagreements. Ground task briefs and docs against real symbols via `check_claims`.
 - **Two-Tier Gate Calibration:** Hard-block only deterministic tampering (`<= 0.1%` FPR target); surface stylistic/refactor heuristics (`skip` with reason, assertion ratios, broad `except`) as advisories. Never print `"SAFE TO MERGE"`. Surface 1–2 pointed human review questions based on changed surfaces (anti-"meat-proxy" human judgment cues) alongside collapsed worker narratives.
+- **Semantic / Sidecar Boundary (2026-12-13):** `bellhop-ai verify` stays 0-token and deterministic; anti-sycophancy hard rules are explicitly rejected. Semantic comment/doc-vs-code hallucination checks stay opt-in advisory sidecars or `advise` packets over versioned JSON, never Tier-1 hard blocks.
 - **Provider Refusals:** Surface refusals cleanly and allow user-controlled provider switching or user-clarified benign context. **Explicitly forbidden:** Automated guardrail-evasion prompt-splitting.
 - **Configurable Git Attribution (`git_attribution`):** Per-repo setting supporting `off` (default clean commits), `forbid` (hard-blocks `Co-Authored-By`/`Generated with`), `trailer` (`Assisted-By:` via `git interpret-trailers`), or `co-author` (`Co-Authored-By:`).
 
@@ -94,8 +96,8 @@
    - **Phase 3A–3D (`v0.3.0`):** Single compiled native Rust hook dispatcher (`bellhop-ai hook <claude|codex|agy> <event>` + `install-hooks`), ultra-thin 3-tool `stdio` MCP (`rmcp v3.12+`), explicit `(model, effort)` isolation, `verify --clean` (`#15`, `#19`), `<= 2 KB` cross-family `advise` (`#21`), `W01`–`W07` waste warnings, trust-safe `.bellhop.toml` `[roles]` + `.bellhop/local.toml`, managed-copy Loadout Manager, dated `perks.toml`, local `0600` `history.jsonl` + `stats` + scrubbed `feedback`, 0-token `fpr-check` (`N = 3,500`, `k = 0`, `0.0856%` 95% Clopper-Pearson upper bound), and `eval/` harness.
    - **`v0.3.1`:** `init --stealth`, worktree sandbox access to git common-dir/venvs/`node_modules/.bin`, 3-OS prebuilt-binary release workflow, and legacy v0 PowerShell kit retirement.
 3. **Active Milestone (`v0.4.0`):**
-   - **Shipped (Ranks 1–3):** Zero-config `verify --rules-only` (`#58`), reusable GitHub Action (`action.yml` / `hansjio/bellhop@v1`) + 5-target prebuilt release binaries + SARIF 2.1.0 (`#69`), and versioned `verify --json` v1 + Draft 2020-12 JSON Schema (`schemas/verify-report.v1.schema.json` + `verify --schema`) + `bellhop-ai explain` (`#71`).
-   - **Queued (Ranks 4–6):** Catch-rate benchmarks (Wilson CI) + broader multi-repo FPR, JS/TS (`oxc`) + Go rules + Git `pre-commit` hook, and declarative custom rules in `.bellhop.toml`.
+   - **Shipped (Ranks 1–4):** Zero-config `verify --rules-only` (`#58`), reusable GitHub Action (`action.yml` / `hansjio/bellhop@v1`) + 5-target prebuilt release binaries + SARIF 2.1.0 (`#69`), versioned `verify --json` v1 + Draft 2020-12 JSON Schema (`schemas/verify-report.v1.schema.json` + `verify --schema`) + `bellhop-ai explain` (`#71`), and Rank 4 (`bellhop-ai catch-rate` Wilson CI benchmarks + repo-level Clopper-Pearson bound + 10-repo `eval/` corpus, `#74`).
+   - **Queued (Ranks 5–6):** JS/TS (`oxc`) + Go rules + Git `pre-commit` hook, and declarative custom rules in `.bellhop.toml`. (Hold GitHub Marketplace listing until `v0.4.0` Ranks 4–5 + external repo dogfooding complete.)
 4. **Deferred to `v1.0` / `v2.0`:**
    - Native Desktop App in pure Rust (`GPUI 0.3.0` + `gpui-kit` primary target, `Iced 0.14+` fallback) once `v0.3` schemas stabilize.
    - Offline classical ML routing / Tier-2 risk-ranking calibration strictly after deterministic rules and real `Harbor` logs exist.

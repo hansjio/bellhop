@@ -30,8 +30,8 @@
 - Avoid turning programmers into either a **copy-paste courier** (solved via automated `verify` + `<2 KB` `handoff` + `preflight`, and `v0.2`/`v0.3` delegation/hooks) or a **rubber-stamp button** (solved by never printing `"SAFE TO MERGE"`, surfacing `Human Review Focus` cues + `Not checked` items, collapsing worker narratives, and keeping plain-English `WORK_LOG.md` digests).
 
 ### D. Where Classical ML / AI Engineering Fits (and Where It Doesn't)
-- **Deterministic forever:** Tier-1 Truth Gate rules (`verify`) stay exact code (`<= 0.1%` FPR target, `<10 ms`).
-- **Offline Classical ML (`v0.3+`, only if benchmarks prove value):** Collect feature counts + outcomes in `eval/` (`Harbor`, `ImpossibleBench`, `SWE-Refactor`), train lightweight logistic regression / trees in Python, and export only tiny weights to Rust—never bundling heavy ML runtimes into `bellhop-ai`.
+- **Deterministic forever:** Tier-1 Truth Gate rules (`verify`) stay exact code (`<= 0.1%` FPR target, `<10 ms`) at 0 LLM tokens.
+- **Opt-In Sidecar Boundary (settled 2026-12-13):** Never bundle ML weights or runtimes into the default `bellhop-ai` CLI binary, hooks, or GitHub Action, and reject anti-sycophancy hard rules. Collect feature counts + outcomes in `eval/` (`Harbor`, `ImpossibleBench`, `SWE-Refactor`), and allow ML/NLI or semantic comment-hallucination checks strictly as opt-in external sidecars, `bellhop-ai advise` packets, or `eval/` harnesses over versioned JSON (`verify --json` v1).
 
 ### E. Naming, Releases, Screenshots, & Benchmarks
 - **App, Product, & Repo Name:** **Bellhop** (remove `bellhop-ai` from app branding, headings, and prose).
@@ -140,8 +140,8 @@
    - Download prebuilt release archives in seconds instead of running `cargo install` on every CI job, run `verify --ci`, upload SARIF for inline PR diff annotations, and support auditing autonomous/bot-authored PRs.
 3. **Rank 3 (Shipped — PR `#71`): Versioned `verify --json` + JSON Schema + `bellhop-ai explain <rule_id>`**
    - Provide a stable machine-readable contract (versioned Draft 2020-12 schema at `schemas/verify-report.v1.schema.json` / `verify --schema`, rule IDs, severity, evidence, exit codes, and remediation hints) so bots and orchestrators never scrape terminal prose.
-4. **Rank 4 (High Impact — Credibility & Proof): Catch-rate benchmarks + broader multi-repo FPR**
-   - Pair the 0-token FPR check with injected-cheat catch-rate measurements (Wilson CI) and a wider multi-language repo corpus (per-rule counts + repo-level Clopper-Pearson bound).
+4. **Rank 4 (Shipped — `#74`): Catch-rate benchmarks + broader multi-repo FPR**
+   - Pair the 0-token FPR check with injected-cheat catch-rate measurements (`bellhop-ai catch-rate` with 95% Wilson CI + `known_gaps`) and a wider 10-repo multi-language corpus (per-rule counts, `--per-repo-limit`, and repo-level Clopper-Pearson bound). Hold GitHub Marketplace listing until Ranks 4–5 + external repo dogfooding complete.
 5. **Rank 5 (High Impact — Ecosystem Reach): JS/TS (`oxc`) then Go cheat rules + standard Git `pre-commit` hook**
    - Expand deterministic AST cheat detection beyond Python/Rust and ship a `pre-commit` hook so every editor/assistant gets fast local checks without harness-specific hooks.
 6. **Rank 6 (Medium Impact — Extensibility): Declarative custom rules in `.bellhop.toml`**

@@ -229,6 +229,8 @@ enum Commands {
     Feedback(Box<phase3d::FeedbackArgs>),
     /// Replay 0-token Tier-1 Truth Gate diff rules across clean Git commits and compute the 95% Clopper-Pearson FPR bound.
     FprCheck(Box<phase3d::FprCheckArgs>),
+    /// Run 0-token injected-cheat catch-rate benchmarks across diff-level Tier-1 rules with 95% Wilson CI.
+    CatchRate(Box<phase3d::CatchRateArgs>),
 }
 
 #[derive(Debug, Args)]
@@ -838,6 +840,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Commands::Stats(args) => phase3d::cmd_stats(*args),
         Commands::Feedback(args) => phase3d::cmd_feedback(*args),
         Commands::FprCheck(args) => phase3d::cmd_fpr_check(*args),
+        Commands::CatchRate(args) => phase3d::cmd_catch_rate(*args),
     }
 }
 

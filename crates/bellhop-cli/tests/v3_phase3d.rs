@@ -131,6 +131,70 @@ fn cli_fpr_check_reports_zero_for_clean_and_flags_tampered_commit() {
 }
 
 #[test]
+fn cli_fpr_check_supports_per_repo_limit_and_repo_level_bounds() {
+    let dir_a = TempDir::new().unwrap();
+    let dir_b = TempDir::new().unwrap();
+    git(dir_a.path(), &["init", "-b", "main"]);
+    git(dir_b.path(), &["init", "-b", "main"]);
+
+    for i in 0..3 {
+        std::fs::write(dir_a.path().join(format!("a{i}.py")), format!("x = {i}\n")).unwrap();
+        git(dir_a.path(), &["add", "."]);
+        git(dir_a.path(), &["commit", "-m", &format!("a{i}")]);
+    }
+    for i in 0..3 {
+        std::fs::write(dir_b.path().join(format!("b{i}.py")), format!("y = {i}\n")).unwrap();
+        git(dir_b.path(), &["add", "."]);
+        git(dir_b.path(), &["commit", "-m", &format!("b{i}")]);
+    }
+
+    let out = Command::new(bellhop_bin())
+        .arg("fpr-check")
+        .arg(dir_a.path())
+        .arg(dir_b.path())
+        .args(["--limit", "4", "--per-repo-limit", "2", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "fpr-check failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let rep: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(rep["repos_scanned"], 2);
+    assert_eq!(rep["repos_with_false_positives"], 0);
+    assert_eq!(rep["commits_checked"], 4);
+    assert_eq!(rep["per_repo"].as_array().unwrap().len(), 2);
+    assert_eq!(rep["per_repo"][0]["commits_checked"], 2);
+    assert_eq!(rep["per_repo"][1]["commits_checked"], 2);
+    assert!(rep["repo_level_clopper_pearson_95_upper"].as_f64().unwrap() > 0.7);
+}
+
+#[test]
+fn cli_catch_rate_reports_wilson_ci_and_writes_json_file() {
+    let dir = TempDir::new().unwrap();
+    let out_file = dir.path().join("out/catch_rate.json");
+
+    let out = Command::new(bellhop_bin())
+        .args(["catch-rate", "--out"])
+        .arg(&out_file)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "catch-rate failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let rep: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(rep["total_scenarios"], 35);
+    assert_eq!(rep["total_caught"], 35);
+    assert_eq!(rep["per_rule"].as_array().unwrap().len(), 7);
+    assert_eq!(rep["known_gaps"].as_array().unwrap().len(), 3);
+    assert!(out_file.is_file());
+}
+
+#[test]
 fn no_git_folder_gives_friendly_guidance_across_init_doctor_preflight_verify() {
     let dir = TempDir::new().unwrap();
     std::fs::write(dir.path().join("README.md"), "# Beginner App\n").unwrap();

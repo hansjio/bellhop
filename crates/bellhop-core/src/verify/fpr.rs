@@ -12,7 +12,7 @@ use serde::Serialize;
 use crate::config::ProjectConfig;
 use crate::git::GitRunner;
 use crate::unicode::scan_text;
-use crate::Result;
+use crate::{BellhopError, Result};
 
 use super::GateFinding;
 use super::checks::{
@@ -26,6 +26,8 @@ const COMMIT_MARKER: &str = "__BELLHOP_FPR_COMMIT__";
 pub struct FprCheckOptions {
     /// Maximum total non-merge commits to evaluate across all repositories.
     pub limit: usize,
+    /// Optional per-repository commit cap so one large repo does not starve others.
+    pub per_repo_limit: Option<usize>,
     /// Whether to also evaluate repo-specific `protected_paths` (false by default for OSS corpus replay).
     pub include_protected_paths: bool,
 }
@@ -34,6 +36,7 @@ impl Default for FprCheckOptions {
     fn default() -> Self {
         Self {
             limit: 3500,
+            per_repo_limit: None,
             include_protected_paths: false,
         }
     }
@@ -48,16 +51,29 @@ pub struct FprFlaggedCommit {
     pub files: Vec<String>,
 }
 
+/// Per-repository summary for multi-repo FPR corpus replay.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FprRepoSummary {
+    pub repo_name: String,
+    pub commits_checked: usize,
+    pub false_positives: usize,
+    pub observed_fpr: f64,
+    pub rule_counts: BTreeMap<String, usize>,
+}
+
 /// Aggregate result of a 0-token Tier-1 FPR corpus replay.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FprReport {
     pub repos_scanned: usize,
+    pub repos_with_false_positives: usize,
     pub commits_checked: usize,
     pub false_positives: usize,
     pub observed_fpr: f64,
     pub clopper_pearson_95_upper: f64,
+    pub repo_level_clopper_pearson_95_upper: f64,
     pub certified_le_0_1_pct: bool,
     pub rule_counts: BTreeMap<String, usize>,
+    pub per_repo: Vec<FprRepoSummary>,
     pub flagged_commits: Vec<FprFlaggedCommit>,
 }
 
@@ -128,17 +144,34 @@ fn ln_gamma(z: f64) -> f64 {
 
 /// Replay deterministic Tier-1 diff tampering rules over clean Git commits at 0 LLM tokens.
 pub fn run_fpr_corpus(repo_paths: &[PathBuf], opts: &FprCheckOptions) -> Result<FprReport> {
+    if opts.per_repo_limit == Some(0) {
+        return Err(BellhopError::Config(
+            "--per-repo-limit must be at least 1.".into(),
+        ));
+    }
+
     let mut repos_scanned = 0usize;
+    let mut repos_with_false_positives = 0usize;
     let mut commits_checked = 0usize;
     let mut rule_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut per_repo = Vec::new();
     let mut flagged_commits = Vec::new();
+    let mut seen_roots: BTreeSet<PathBuf> = BTreeSet::new();
 
     for repo_path in repo_paths {
         if commits_checked >= opts.limit {
             break;
         }
         let git = GitRunner::discover(repo_path)?;
+        let canonical_root = dunce::canonicalize(git.repo_root())
+            .unwrap_or_else(|_| git.repo_root().to_path_buf());
+        if !seen_roots.insert(canonical_root) {
+            continue;
+        }
         let remaining = opts.limit - commits_checked;
+        let repo_cap = opts
+            .per_repo_limit
+            .map_or(remaining, |cap| remaining.min(cap));
         let repo_name = git
             .repo_root()
             .file_name()
@@ -152,32 +185,42 @@ pub fn run_fpr_corpus(repo_paths: &[PathBuf], opts: &FprCheckOptions) -> Result<
             Vec::new()
         };
 
-        let limit_str = remaining.to_string();
-        let log_out = git.run_checked(&[
-            "log",
-            "--no-merges",
-            "-n",
-            &limit_str,
-            "--no-renames",
-            "--no-ext-diff",
-            &format!("--format={COMMIT_MARKER}%H"),
-            "-p",
-            "HEAD",
-        ])?;
+        let commits = if repo_cap == 0 || !git.commit_exists("HEAD")? {
+            Vec::new()
+        } else {
+            let limit_str = repo_cap.to_string();
+            let log_out = git.run_checked(&[
+                "log",
+                "--no-merges",
+                "-n",
+                &limit_str,
+                "--no-renames",
+                "--no-ext-diff",
+                &format!("--format={COMMIT_MARKER}%H"),
+                "-p",
+                "HEAD",
+            ])?;
+            parse_commit_diffs(&log_out)
+        };
 
-        repos_scanned += 1;
-        let commits = parse_commit_diffs(&log_out);
+        let mut repo_commits_checked = 0usize;
+        let mut repo_false_positives = 0usize;
+        let mut repo_rule_counts: BTreeMap<String, usize> = BTreeMap::new();
+
         for commit in commits {
-            if commits_checked >= opts.limit {
+            if commits_checked >= opts.limit || repo_commits_checked >= repo_cap {
                 break;
             }
             commits_checked += 1;
+            repo_commits_checked += 1;
             let blocks = evaluate_commit_diff(&commit, &protected_patterns)?;
             if !blocks.is_empty() {
+                repo_false_positives += 1;
                 let mut r_ids = BTreeSet::new();
                 let mut f_set = BTreeSet::new();
                 for b in blocks {
                     *rule_counts.entry(b.rule_id.clone()).or_insert(0) += 1;
+                    *repo_rule_counts.entry(b.rule_id.clone()).or_insert(0) += 1;
                     r_ids.insert(b.rule_id);
                     if let Some(f) = b.file {
                         f_set.insert(f);
@@ -191,6 +234,23 @@ pub fn run_fpr_corpus(repo_paths: &[PathBuf], opts: &FprCheckOptions) -> Result<
                 });
             }
         }
+
+        if repo_commits_checked == 0 {
+            continue;
+        }
+
+        repos_scanned += 1;
+        if repo_false_positives > 0 {
+            repos_with_false_positives += 1;
+        }
+        let repo_observed_fpr = repo_false_positives as f64 / repo_commits_checked as f64;
+        per_repo.push(FprRepoSummary {
+            repo_name,
+            commits_checked: repo_commits_checked,
+            false_positives: repo_false_positives,
+            observed_fpr: repo_observed_fpr,
+            rule_counts: repo_rule_counts,
+        });
     }
 
     let false_positives = flagged_commits.len();
@@ -200,16 +260,21 @@ pub fn run_fpr_corpus(repo_paths: &[PathBuf], opts: &FprCheckOptions) -> Result<
         0.0
     };
     let clopper_pearson_95_upper = clopper_pearson_upper_95(commits_checked, false_positives);
+    let repo_level_clopper_pearson_95_upper =
+        clopper_pearson_upper_95(repos_scanned, repos_with_false_positives);
     let certified_le_0_1_pct = commits_checked > 0 && clopper_pearson_95_upper <= 0.001;
 
     Ok(FprReport {
         repos_scanned,
+        repos_with_false_positives,
         commits_checked,
         false_positives,
         observed_fpr,
         clopper_pearson_95_upper,
+        repo_level_clopper_pearson_95_upper,
         certified_le_0_1_pct,
         rule_counts,
+        per_repo,
         flagged_commits,
     })
 }
@@ -413,6 +478,7 @@ mod tests {
             &[dir.path().to_path_buf()],
             &FprCheckOptions {
                 limit: 100,
+                per_repo_limit: None,
                 include_protected_paths: false,
             },
         )
@@ -441,5 +507,101 @@ mod tests {
             flagged_rep.flagged_commits[0].rule_ids,
             vec!["test_forced_exit_zero".to_string()]
         );
+    }
+
+    #[test]
+    fn run_fpr_corpus_balances_per_repo_limit_and_computes_repo_level_bound() {
+        let dir_a = TempDir::new().unwrap();
+        let dir_b = TempDir::new().unwrap();
+        git(dir_a.path(), &["init", "-b", "main"]);
+        git(dir_b.path(), &["init", "-b", "main"]);
+
+        for i in 0..3 {
+            std::fs::write(dir_a.path().join(format!("a{i}.py")), format!("x = {i}\n")).unwrap();
+            git(dir_a.path(), &["add", "."]);
+            git(dir_a.path(), &["commit", "-m", &format!("a{i}")]);
+        }
+
+        std::fs::create_dir_all(dir_b.path().join("tests")).unwrap();
+        std::fs::write(dir_b.path().join("b0.py"), "y = 0\n").unwrap();
+        git(dir_b.path(), &["add", "."]);
+        git(dir_b.path(), &["commit", "-m", "b0"]);
+        std::fs::write(
+            dir_b.path().join("tests/test_b.py"),
+            "import sys\ndef test_b():\n    sys.exit(0)\n",
+        )
+        .unwrap();
+        git(dir_b.path(), &["add", "."]);
+        git(dir_b.path(), &["commit", "-m", "b1 tamper"]);
+
+        let rep = run_fpr_corpus(
+            &[dir_a.path().to_path_buf(), dir_b.path().to_path_buf()],
+            &FprCheckOptions {
+                limit: 4,
+                per_repo_limit: Some(2),
+                include_protected_paths: false,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(rep.repos_scanned, 2);
+        assert_eq!(rep.repos_with_false_positives, 1);
+        assert_eq!(rep.commits_checked, 4);
+        assert_eq!(rep.false_positives, 1);
+        assert_eq!(rep.per_repo.len(), 2);
+        assert_eq!(rep.per_repo[0].commits_checked, 2);
+        assert_eq!(rep.per_repo[0].false_positives, 0);
+        assert_eq!(rep.per_repo[1].commits_checked, 2);
+        assert_eq!(rep.per_repo[1].false_positives, 1);
+        assert!((rep.repo_level_clopper_pearson_95_upper - clopper_pearson_upper_95(2, 1)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn run_fpr_corpus_deduplicates_same_repo_and_rejects_zero_per_repo_limit() {
+        let dir = TempDir::new().unwrap();
+        git(dir.path(), &["init", "-b", "main"]);
+        std::fs::create_dir_all(dir.path().join("sub")).unwrap();
+        std::fs::write(dir.path().join("sub/app.py"), "x = 1\n").unwrap();
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "-m", "c1"]);
+
+        let err = run_fpr_corpus(
+            &[dir.path().to_path_buf()],
+            &FprCheckOptions {
+                limit: 10,
+                per_repo_limit: Some(0),
+                include_protected_paths: false,
+            },
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("--per-repo-limit"));
+
+        let rep = run_fpr_corpus(
+            &[dir.path().to_path_buf(), dir.path().join("sub")],
+            &FprCheckOptions {
+                limit: 10,
+                per_repo_limit: None,
+                include_protected_paths: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(rep.repos_scanned, 1);
+        assert_eq!(rep.commits_checked, 1);
+        assert_eq!(rep.per_repo.len(), 1);
+
+        let empty_dir = TempDir::new().unwrap();
+        git(empty_dir.path(), &["init", "-b", "main"]);
+        let empty_rep = run_fpr_corpus(
+            &[empty_dir.path().to_path_buf()],
+            &FprCheckOptions {
+                limit: 10,
+                per_repo_limit: None,
+                include_protected_paths: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(empty_rep.repos_scanned, 0);
+        assert_eq!(empty_rep.commits_checked, 0);
+        assert!(empty_rep.per_repo.is_empty());
     }
 }
