@@ -1217,4 +1217,79 @@ remediation = "Resolve TODO_BLOCKED before committing."
         "dirty hard_blocks={:?}",
         dirty_rep.hard_blocks
     );
+
+    // Even if an unstaged edit removes the staged violation from the working tree,
+    // `--allow-dirty --base HEAD` must still catch the staged addition.
+    std::fs::write(repo.root().join("src/main.rs"), "fn main() {}\n").unwrap();
+    let concealed_rep = verify_repo(repo.root(), &dirty_opts).unwrap();
+    assert_eq!(concealed_rep.status, VerifyStatus::Blocked);
+    assert!(
+        concealed_rep
+            .hard_blocks
+            .iter()
+            .any(|b| b.rule_id == "custom.no_todo" && b.line == Some(2)),
+        "concealed staged violation should still block: {:?}",
+        concealed_rep.hard_blocks
+    );
+}
+
+#[test]
+fn custom_rules_changed_paths_covers_no_base_commit_and_renames() {
+    let repo = TestRepo::new("");
+    std::fs::write(
+        repo.root().join(".bellhop.toml"),
+        r#"
+schema_version = 1
+
+[[custom_rules]]
+rule_id = "custom.restricted_path"
+severity = "hard_block"
+match_scope = "changed_paths"
+pattern = '(^|/)restricted\.txt$'
+message = "restricted.txt cannot be touched."
+remediation = "Remove restricted.txt changes."
+"#,
+    )
+    .unwrap();
+    repo.commit_all("base config");
+
+    // 1. Clean commit adding restricted.txt with base_ref = None -> Blocked.
+    std::fs::write(repo.root().join("restricted.txt"), "secret\n").unwrap();
+    repo.commit_all("add restricted");
+    let mut no_base_opts = repo.default_opts();
+    no_base_opts.rules_only = true;
+    no_base_opts.base_ref = None;
+    let rep1 = verify_repo(repo.root(), &no_base_opts).unwrap();
+    assert_eq!(rep1.status, VerifyStatus::Blocked);
+    assert!(
+        rep1.hard_blocks
+            .iter()
+            .any(|b| b.rule_id == "custom.restricted_path"),
+        "rep1={:?}",
+        rep1.hard_blocks
+    );
+
+    // 2. Rename restricted.txt -> renamed.txt; `--ci --base HEAD~1` must match original path.
+    assert!(
+        std::process::Command::new("git")
+            .args(["mv", "restricted.txt", "renamed.txt"])
+            .current_dir(repo.root())
+            .status()
+            .unwrap()
+            .success()
+    );
+    repo.commit_all("rename restricted");
+    let mut ci_opts = repo.default_opts();
+    ci_opts.rules_only = true;
+    ci_opts.ci_mode = true;
+    ci_opts.base_ref = Some("HEAD~1".to_string());
+    let rep2 = verify_repo(repo.root(), &ci_opts).unwrap();
+    assert_eq!(rep2.status, VerifyStatus::Blocked);
+    assert!(
+        rep2.hard_blocks
+            .iter()
+            .any(|b| b.rule_id == "custom.restricted_path" && b.file.as_deref() == Some("restricted.txt")),
+        "rep2={:?}",
+        rep2.hard_blocks
+    );
 }

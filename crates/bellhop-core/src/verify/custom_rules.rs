@@ -266,13 +266,17 @@ pub(super) fn evaluate_custom_rules_on_diff(
         };
 
         let mut emitted = 0usize;
+        let mut seen_locations: BTreeSet<(Option<String>, Option<usize>)> = BTreeSet::new();
         match rule.cfg.match_scope {
             CustomRuleMatchScope::ChangedPaths => {
                 for path in &all_paths {
                     if emitted >= MAX_FINDINGS_PER_RULE {
                         break;
                     }
-                    if rule.matches_path(path) && rule.regex.is_match(path) {
+                    if rule.matches_path(path)
+                        && rule.regex.is_match(path)
+                        && seen_locations.insert((Some(path.clone()), None))
+                    {
                         target.push(GateFinding::custom(
                             rule.cfg.rule_id.clone(),
                             tier,
@@ -290,7 +294,10 @@ pub(super) fn evaluate_custom_rules_on_diff(
                     if emitted >= MAX_FINDINGS_PER_RULE {
                         break;
                     }
-                    if rule.matches_path(&entry.file) && rule.regex.is_match(entry.text) {
+                    if rule.matches_path(&entry.file)
+                        && rule.regex.is_match(entry.text)
+                        && seen_locations.insert((Some(entry.file.clone()), Some(entry.line)))
+                    {
                         target.push(GateFinding::custom(
                             rule.cfg.rule_id.clone(),
                             tier,

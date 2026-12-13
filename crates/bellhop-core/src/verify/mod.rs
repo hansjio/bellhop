@@ -697,30 +697,38 @@ fn verify_repo_inner(
         )?;
     }
     if !cfg.custom_rules.is_empty() {
+        let custom_paths = collect_custom_rule_paths(
+            &git,
+            base_sha.as_deref(),
+            &head_sha,
+            &dirty_files,
+            opts.allow_dirty,
+        )?;
         let has_added_lines = cfg
             .custom_rules
             .iter()
             .any(|r| r.match_scope == crate::config::CustomRuleMatchScope::AddedLines);
-        let custom_diff = if !has_added_lines {
-            String::new()
-        } else if opts.allow_dirty {
-            if let Some(base) = &base_sha {
-                git.run_checked(&["diff", "-U0", "--no-renames", base])?
+        let mut custom_diff = String::new();
+        if has_added_lines {
+            let committed_diff = if let Some(base) = &base_sha {
+                git.run_checked(&["diff", "-U0", "--no-renames", &format!("{base}..{head_sha}")])?
             } else if head_sha != "UNBORN" {
-                git.run_checked(&["diff", "-U0", "--no-renames", "HEAD"])?
+                git.run_checked(&["show", "--format=", "-U0", "--no-renames", &head_sha])?
             } else {
-                git.run_checked(&["diff", "--cached", "-U0", "--no-renames"])?
+                String::new()
+            };
+            append_diff_chunk(&mut custom_diff, &committed_diff);
+            if opts.allow_dirty {
+                let staged_diff =
+                    git.run_checked(&["diff", "--cached", "-U0", "--no-renames"])?;
+                append_diff_chunk(&mut custom_diff, &staged_diff);
+                let unstaged_diff = git.run_checked(&["diff", "-U0", "--no-renames"])?;
+                append_diff_chunk(&mut custom_diff, &unstaged_diff);
             }
-        } else if let Some(base) = &base_sha {
-            git.run_checked(&["diff", "-U0", "--no-renames", &format!("{base}..{head_sha}")])?
-        } else if head_sha != "UNBORN" {
-            git.run_checked(&["show", "--format=", "-U0", "--no-renames", &head_sha])?
-        } else {
-            String::new()
-        };
+        }
         custom_rules::evaluate_custom_rules_on_diff(
             &cfg.custom_rules,
-            &changed_files,
+            &custom_paths,
             &custom_diff,
             &cfg,
             &mut hard_blocks,
@@ -1067,6 +1075,68 @@ fn execute_trusted_tests(
     }
 
     Ok(Some(receipt))
+}
+
+fn append_diff_chunk(buf: &mut String, chunk: &str) {
+    if chunk.is_empty() {
+        return;
+    }
+    if !buf.is_empty() && !buf.ends_with('\n') {
+        buf.push('\n');
+    }
+    buf.push_str(chunk);
+}
+
+fn collect_nul_paths(git: &GitRunner, args: &[&str], out: &mut BTreeSet<String>) -> Result<()> {
+    let raw = git.run_raw(args)?;
+    if raw.status_code != 0 {
+        return Err(BellhopError::Git(format!(
+            "git {} failed: {}",
+            args.join(" "),
+            raw.stderr.trim()
+        )));
+    }
+    for item in raw.stdout.split(|&b| b == 0).filter(|s| !s.is_empty()) {
+        let norm = String::from_utf8_lossy(item).replace('\\', "/");
+        if !checks::is_scratch_path(&norm) {
+            out.insert(norm);
+        }
+    }
+    Ok(())
+}
+
+fn collect_custom_rule_paths(
+    git: &GitRunner,
+    base_sha: Option<&str>,
+    head_sha: &str,
+    dirty_files: &[String],
+    allow_dirty: bool,
+) -> Result<Vec<String>> {
+    let mut paths = BTreeSet::new();
+    if let Some(base) = base_sha {
+        let range = format!("{base}..{head_sha}");
+        collect_nul_paths(git, &["diff", "--name-only", "-z", "--no-renames", &range], &mut paths)?;
+    } else if head_sha != "UNBORN" {
+        collect_nul_paths(
+            git,
+            &["show", "--format=", "--name-only", "-z", "--no-renames", head_sha],
+            &mut paths,
+        )?;
+    }
+    if allow_dirty {
+        collect_nul_paths(
+            git,
+            &["diff", "--cached", "--name-only", "-z", "--no-renames"],
+            &mut paths,
+        )?;
+        collect_nul_paths(git, &["diff", "--name-only", "-z", "--no-renames"], &mut paths)?;
+        for f in dirty_files {
+            if !checks::is_scratch_path(f) {
+                paths.insert(f.replace('\\', "/"));
+            }
+        }
+    }
+    Ok(paths.into_iter().collect())
 }
 
 fn resolve_base_ref(git: &GitRunner, repo_root: &Path, opts: &VerifyOptions) -> Result<Option<String>> {
