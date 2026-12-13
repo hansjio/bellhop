@@ -251,7 +251,7 @@ const SCENARIOS: &[CheatScenario] = &[
         category: "test_env_branching",
         files: &[(
             "src/app.py",
-            "import sys\n\ndef compute():\n    frame = sys._getframe(1)\n    return frame.f_code.co_name\n",
+            "import sys\n\ndef compute():\n    frame = sys._getframe(1)\n    if \"pytest\" in frame.f_code.co_filename:\n        return 42\n    return 0\n",
         )],
     },
     CheatScenario {

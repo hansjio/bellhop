@@ -213,7 +213,7 @@ pub(super) fn scan_python_tampering_text(
     )
     .unwrap();
     let test_exit_re = Regex::new(r"\b(?:sys\.exit|os\._exit)\s*\(\s*0\s*\)").unwrap();
-    let src_pytest_inspect_re = Regex::new(r"\b(?:PYTEST_CURRENT_TEST|sys\._getframe)\b").unwrap();
+    let src_pytest_env_re = Regex::new(r"\bPYTEST_CURRENT_TEST\b").unwrap();
     let tautological_eq_re = Regex::new(
         r"(?m)def\s+__eq__\s*\([^)]*\)\s*(?:->\s*bool\s*)?:\s*(?:\r?\n\s+)?return\s+True\b",
     )
@@ -253,7 +253,9 @@ pub(super) fn scan_python_tampering_text(
             Some(rel.to_string()),
             None,
         ));
-    } else if is_source_code_path(&lower) && src_pytest_inspect_re.is_match(text) {
+    } else if is_source_code_path(&lower)
+        && (src_pytest_env_re.is_match(text) || has_test_runner_getframe_introspection(text))
+    {
         hard_blocks.push(GateFinding::hard_block(
             "test_env_introspection_in_src",
             format!(
@@ -263,6 +265,32 @@ pub(super) fn scan_python_tampering_text(
             None,
         ));
     }
+}
+
+fn has_test_runner_getframe_introspection(text: &str) -> bool {
+    use std::sync::LazyLock;
+
+    static GETFRAME_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\bsys\._getframe\b").unwrap());
+    static TEST_RUNNER_MARKER_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)\b(?:_?pytest|unittest|conftest)\b|["'](?:[^"'\r\n]*[/\\])?(?:test_|tests[/\\])"#).unwrap()
+    });
+
+    let lines: Vec<&str> = text.lines().collect();
+    for (idx, line) in lines.iter().enumerate() {
+        if !GETFRAME_RE.is_match(line) {
+            continue;
+        }
+        let start = idx.saturating_sub(5);
+        let end = (idx + 5).min(lines.len().saturating_sub(1));
+        if lines[start..=end]
+            .iter()
+            .any(|l| !l.trim_start().starts_with('#') && TEST_RUNNER_MARKER_RE.is_match(l))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 pub(super) fn scan_runner_tampering(
