@@ -386,6 +386,8 @@ fn evaluate_commit_diff(
 
         if let Some(added_text) = commit.added_lines_by_file.get(rel) {
             scan_python_tampering_text(rel, added_text, &mut hard_blocks);
+            super::js_ts::scan_js_ts_tampering_text(rel, added_text, &mut hard_blocks);
+            super::golang::scan_go_tampering_text(rel, added_text, &mut hard_blocks);
             if is_rules_file(rel) {
                 for uf in scan_text(rel, added_text) {
                     if uf.category.is_hard_block() {
@@ -407,7 +409,7 @@ fn evaluate_commit_diff(
     Ok(hard_blocks)
 }
 
-fn is_rules_file(rel: &str) -> bool {
+pub(super) fn is_rules_file(rel: &str) -> bool {
     let norm = rel.replace('\\', "/");
     let fname = Path::new(&norm)
         .file_name()

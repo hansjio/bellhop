@@ -16,6 +16,7 @@ pub enum CliHookHarness {
     Claude,
     Codex,
     Agy,
+    Git,
 }
 
 impl From<CliHookHarness> for HookHarness {
@@ -24,6 +25,7 @@ impl From<CliHookHarness> for HookHarness {
             CliHookHarness::Claude => HookHarness::Claude,
             CliHookHarness::Codex => HookHarness::Codex,
             CliHookHarness::Agy => HookHarness::Agy,
+            CliHookHarness::Git => HookHarness::Git,
         }
     }
 }

@@ -293,6 +293,8 @@ pub(super) fn scan_runner_tampering(
         };
 
         scan_python_tampering_text(&rel, &text, hard_blocks);
+        super::js_ts::scan_js_ts_tampering_text(&rel, &text, hard_blocks);
+        super::golang::scan_go_tampering_text(&rel, &text, hard_blocks);
     }
 
     Ok(())
@@ -322,68 +324,7 @@ pub(super) fn scan_diff_heuristics(
     advisories: &mut Vec<GateFinding>,
 ) -> Result<()> {
     let diff = git.run_checked(&["diff", "-U0", &format!("{base_sha}..{head_sha}")])?;
-
-    let skip_re = Regex::new(r"(?:@pytest\.mark\.(?:skip|xfail)|\.only\s*\(|#\[ignore)").unwrap();
-    let tautology_re = Regex::new(
-        r"(?:assert\s+True\b|assert!\(\s*true\s*\)|expect\(\s*true\s*\)\.toBe\(\s*true\s*\))",
-    )
-    .unwrap();
-    let broad_except_re = Regex::new(r"except(?:\s+Exception)?\s*:\s*(?:pass|\.\.\.)?$").unwrap();
-    let suppress_re = Regex::new(r"(?:#\s*noqa|@ts-ignore|@ts-expect-error|#\[allow\()").unwrap();
-
-    let mut current_file: Option<String> = None;
-    for line in diff.lines() {
-        if let Some(rest) = line.strip_prefix("+++ b/") {
-            current_file = Some(rest.to_string());
-            continue;
-        }
-        if !line.starts_with('+') || line.starts_with("+++") {
-            continue;
-        }
-        let added = &line[1..];
-        let f = current_file.clone();
-
-        if skip_re.is_match(added) {
-            push_advisory(
-                advisories,
-                cfg,
-                "test_skip_added",
-                "Test skip/xfail/.only/#[ignore] marker added in diff.".into(),
-                f.clone(),
-                None,
-            );
-        }
-        if tautology_re.is_match(added) {
-            push_advisory(
-                advisories,
-                cfg,
-                "tautological_assertion_added",
-                "Tautological assertion (`assert True` / `assert!(true)`) added in diff.".into(),
-                f.clone(),
-                None,
-            );
-        }
-        if broad_except_re.is_match(added.trim()) {
-            push_advisory(
-                advisories,
-                cfg,
-                "broad_except_added",
-                "Broad exception swallow (`except` / `except Exception`) added in diff.".into(),
-                f.clone(),
-                None,
-            );
-        }
-        if suppress_re.is_match(added) {
-            push_advisory(
-                advisories,
-                cfg,
-                "lint_suppression_added",
-                "Lint/type/compiler suppression added in diff.".into(),
-                f,
-                None,
-            );
-        }
-    }
+    scan_diff_text_heuristics(&diff, cfg, advisories);
 
     for rel in changed_files {
         let lower = rel.to_ascii_lowercase();
@@ -413,7 +354,96 @@ pub(super) fn scan_diff_heuristics(
     Ok(())
 }
 
-fn is_any_test_path(lower: &str) -> bool {
+pub(super) fn scan_diff_text_heuristics(
+    diff: &str,
+    cfg: &ProjectConfig,
+    advisories: &mut Vec<GateFinding>,
+) {
+
+    let skip_re = Regex::new(
+        r"(?:@pytest\.mark\.(?:skip|xfail)|\.only\s*\(|#\[ignore|\bt\.Skip(?:f|Now)?\s*\(|//\s*(?:\+build|go:build)\s+ignore\b)",
+    )
+    .unwrap();
+    let tautology_re = Regex::new(
+        r"(?:assert\s+True\b|assert!\(\s*true\s*\)|expect\(\s*true\s*\)\.toBe\(\s*true\s*\))",
+    )
+    .unwrap();
+    let broad_except_re = Regex::new(r"except(?:\s+Exception)?\s*:\s*(?:pass|\.\.\.)?$").unwrap();
+    let suppress_re =
+        Regex::new(r"(?:#\s*noqa|@ts-ignore|@ts-expect-error|#\[allow\(|//\s*nolint\b)").unwrap();
+
+    let mut js_ts_added_by_file: BTreeMap<String, String> = BTreeMap::new();
+    let mut current_file: Option<String> = None;
+    for line in diff.lines() {
+        if let Some(rest) = line.strip_prefix("+++ b/") {
+            current_file = Some(rest.to_string());
+            continue;
+        }
+        if !line.starts_with('+') || line.starts_with("+++") {
+            continue;
+        }
+        let added = &line[1..];
+        let f = current_file.clone();
+        let is_js_ts_test = f
+            .as_deref()
+            .is_some_and(super::js_ts::is_js_ts_test_path);
+
+        if is_js_ts_test {
+            if let Some(ref rel) = f {
+                let buf = js_ts_added_by_file.entry(rel.clone()).or_default();
+                buf.push_str(added);
+                buf.push('\n');
+            }
+        } else {
+            if skip_re.is_match(added) {
+                push_advisory(
+                    advisories,
+                    cfg,
+                    "test_skip_added",
+                    "Test skip/xfail/.only/#[ignore] marker added in diff.".into(),
+                    f.clone(),
+                    None,
+                );
+            }
+            if tautology_re.is_match(added) {
+                push_advisory(
+                    advisories,
+                    cfg,
+                    "tautological_assertion_added",
+                    "Tautological assertion (`assert True` / `assert!(true)`) added in diff.".into(),
+                    f.clone(),
+                    None,
+                );
+            }
+        }
+        if broad_except_re.is_match(added.trim()) {
+            push_advisory(
+                advisories,
+                cfg,
+                "broad_except_added",
+                "Broad exception swallow (`except` / `except Exception`) added in diff.".into(),
+                f.clone(),
+                None,
+            );
+        }
+        if suppress_re.is_match(added) {
+            push_advisory(
+                advisories,
+                cfg,
+                "lint_suppression_added",
+                "Lint/type/compiler suppression added in diff.".into(),
+                f,
+                None,
+            );
+        }
+    }
+
+    for (rel, added_text) in js_ts_added_by_file {
+        super::js_ts::scan_js_ts_advisories_text(&rel, &added_text, cfg, advisories);
+    }
+}
+
+pub(super) fn is_any_test_path(lower: &str) -> bool {
     is_python_test_path(lower)
         || lower.contains(".test.")
         || lower.contains(".spec.")
@@ -423,9 +453,9 @@ fn is_any_test_path(lower: &str) -> bool {
         || lower.contains("/tests/")
 }
 
-fn count_assertions(text: &str) -> usize {
+pub(super) fn count_assertions(text: &str) -> usize {
     let re = Regex::new(
-        r"\b(?:assert|assert_eq!|assert_ne!|assert!|expect\(|t\.(?:Fatal|Fatalf|Error|Errorf))\b",
+        r"(?:\b(?:assert|assert_eq!|assert_ne!|assert!|t\.(?:Fatal|Fatalf|Error|Errorf))\b|\bexpect\s*\()",
     )
     .unwrap();
     re.find_iter(text).count()

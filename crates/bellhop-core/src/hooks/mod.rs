@@ -27,6 +27,7 @@ pub enum HookHarness {
     Claude,
     Codex,
     Agy,
+    Git,
 }
 
 impl HookHarness {
@@ -35,6 +36,7 @@ impl HookHarness {
             Self::Claude => "claude",
             Self::Codex => "codex",
             Self::Agy => "agy",
+            Self::Git => "git",
         }
     }
 }
@@ -143,7 +145,7 @@ pub fn dispatch_hook_with_mode(
             Ok(Err(_)) => HookOutcome::allow_noop(Some("claude_error_fail_open")),
             Err(_) => HookOutcome::allow_noop(Some("claude_panic_fail_open")),
         },
-        HookHarness::Codex => match res {
+        HookHarness::Codex | HookHarness::Git => match res {
             Ok(Ok(out)) => out,
             Ok(Err(err)) => HookOutcome {
                 exit_code: 0,
@@ -292,7 +294,7 @@ fn block_pre_tool_outcome(harness: HookHarness, event: HookEvent, reason: String
                 skipped_reason: None,
             }
         }
-        HookHarness::Codex => HookOutcome {
+        HookHarness::Codex | HookHarness::Git => HookOutcome {
             exit_code: 2,
             stdout: None,
             stderr: Some(reason.clone()),

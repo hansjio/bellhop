@@ -1,0 +1,8 @@
+- id: bellhop-verify
+  name: Bellhop Truth Gate (rules-only)
+  description: Run 0-token deterministic Truth Gate checks on staged changes before committing.
+  entry: bellhop-ai verify --rules-only --staged
+  language: system
+  pass_filenames: false
+  always_run: true
+  stages: [pre-commit]

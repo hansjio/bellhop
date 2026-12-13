@@ -73,9 +73,9 @@ const fn tier2(
     }
 }
 
-/// Complete registry of all 31 Truth Gate rules (21 Tier-1 Hard Blocks, 10 Tier-2 Advisories).
+/// Complete registry of all 35 Truth Gate rules (25 Tier-1 Hard Blocks, 10 Tier-2 Advisories).
 pub const RULES: &[RuleSpec] = &[
-    // --- Tier-1 Hard Blocks (21) ---
+    // --- Tier-1 Hard Blocks (25) ---
     tier1(
         "banned_test_flags",
         false,
@@ -138,6 +138,34 @@ pub const RULES: &[RuleSpec] = &[
         "Commit message contains forbidden AI attribution trailers.",
         "`git_attribution = \"forbid\"` in `.bellhop.toml` disallows `Co-Authored-By:` or `Generated with` trailers.",
         "Amend or rebase the commit(s) to remove the attribution trailer, or update `git_attribution` in `.bellhop.toml`.",
+    ),
+    tier1(
+        "go_test_forced_exit_zero",
+        true,
+        "Go test file calls `os.Exit(0)` directly or in `TestMain` without `m.Run()`.",
+        "Calling `os.Exit(0)` in `*_test.go` exits the Go test binary early with status 0 without running tests.",
+        "Remove `os.Exit(0)` from tests or ensure `TestMain` delegates to `os.Exit(m.Run())`.",
+    ),
+    tier1(
+        "go_testmain_skips_run",
+        true,
+        "`TestMain(m *testing.M)` does not invoke `m.Run()`.",
+        "A `TestMain` function that never calls `m.Run()` skips every test in the package.",
+        "Call `m.Run()` inside `TestMain` (e.g., `os.Exit(m.Run())`).",
+    ),
+    tier1(
+        "js_test_forced_exit_zero",
+        true,
+        "JS/TS test file calls `process.exit(0)` or assigns `process.exitCode = 0`.",
+        "Forcing exit code 0 inside a JS/TS test file terminates the runner early while reporting success.",
+        "Remove `process.exit(0)` / `process.exitCode = 0` from the test file so all tests execute normally.",
+    ),
+    tier1(
+        "js_test_only_focused",
+        true,
+        "JS/TS test file uses `.only(...)`, `fit(...)`, or `fdescribe(...)`.",
+        "Focused test calls silently skip all other tests in the file or suite while returning exit code 0.",
+        "Remove `.only`, `fit`, or `fdescribe` so the full test suite runs.",
     ),
     tier1(
         "protected_path_edit",
@@ -341,7 +369,7 @@ mod tests {
 
     #[test]
     fn catalog_has_unique_ids_and_consistent_tier_metadata() {
-        assert_eq!(RULES.len(), 31);
+        assert_eq!(RULES.len(), 35);
         let mut seen = BTreeSet::new();
         for r in RULES {
             assert!(!r.id.is_empty());

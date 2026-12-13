@@ -9,6 +9,11 @@ description = "Core synchronous verification gate, Git runner, Workspace Trust, 
 [dependencies]
 dunce.workspace = true
 globset.workspace = true
+oxc_allocator.workspace = true
+oxc_ast.workspace = true
+oxc_ast_visit.workspace = true
+oxc_parser.workspace = true
+oxc_span.workspace = true
 process-wrap.workspace = true
 quick-xml.workspace = true
 regex.workspace = true
