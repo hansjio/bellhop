@@ -471,6 +471,15 @@ fn install_git_pre_commit_hook(
         )));
     }
 
+    if std::fs::symlink_metadata(&joined_hook_path).is_ok_and(|m| m.file_type().is_symlink())
+        || std::fs::symlink_metadata(&hook_path).is_ok_and(|m| m.file_type().is_symlink())
+    {
+        return Err(BellhopError::Config(format!(
+            "Refusing to modify symlinked Git hook '{}'.",
+            hook_path.display()
+        )));
+    }
+
     let cmd = format_git_hook_command(bin_path);
     let block = format!("{GIT_HOOK_BEGIN}\n{cmd}\n{GIT_HOOK_END}\n");
     let existing_raw = if hook_path.is_file() {

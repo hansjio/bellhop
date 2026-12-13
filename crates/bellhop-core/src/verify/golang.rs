@@ -101,8 +101,15 @@ fn find_balanced_brace_body(scrubbed: &str, open_brace_idx: usize) -> Option<Ran
 
 fn testmain_calls_run(body: &str, param: &str) -> bool {
     let escaped = regex::escape(param);
-    let direct_run = Regex::new(&format!(r"(?:^|[^.\w]){escaped}\s*\.\s*Run\s*\(")).unwrap();
-    direct_run.is_match(body)
+    let direct_run = Regex::new(&format!(r"\b{escaped}\s*\.\s*Run\s*\(")).unwrap();
+    direct_run.find_iter(body).any(|m| {
+        body[..m.start()]
+            .trim_end()
+            .as_bytes()
+            .last()
+            .copied()
+            != Some(b'.')
+    })
 }
 
 /// Scan a Go test file (`*_test.go`) for Tier-1 tampering (`go_test_forced_exit_zero`, `go_testmain_skips_run`).
