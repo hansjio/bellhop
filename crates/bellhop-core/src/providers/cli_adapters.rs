@@ -1,6 +1,6 @@
 //! CLI adapter command builders with strict MCP and rules isolation.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::global_config::{ProviderEntry, ProviderKind, WorkerScope};
 use crate::{BellhopError, Result};
@@ -187,93 +187,12 @@ pub fn build_isolated_cli_argv(
     Ok((argv, stdin_prompt))
 }
 
-/// Prepare an ephemeral `CODEX_HOME` directory containing only `auth.json` (if found)
-/// and a minimal isolated `config.toml` pinning `model`, `model_reasoning_effort`,
-/// and disabling hooks/plugins/apps/MCP servers.
-pub fn prepare_ephemeral_codex_home(
-    entry: &ProviderEntry,
-    req: &ProviderRequest,
-    scratch_dir: &Path,
-) -> Result<PathBuf> {
-    let codex_home = scratch_dir.join("codex-home");
-    std::fs::create_dir_all(&codex_home)?;
-
-    if let Some(auth_src) = find_codex_auth_json() {
-        let _ = std::fs::copy(auth_src, codex_home.join("auth.json"));
-    }
-
-    let resolved_model = req
-        .model_override
-        .as_deref()
-        .filter(|m| !m.trim().is_empty())
-        .unwrap_or_else(|| entry.model.trim());
-    let effort = req
-        .effort_override
-        .as_deref()
-        .filter(|e| !e.trim().is_empty())
-        .unwrap_or_else(|| entry.effort.trim())
-        .trim();
-
-    validate_codex_model_effort(resolved_model, effort)?;
-
-    let mut cfg = String::new();
-    if !resolved_model.is_empty() {
-        let escaped = resolved_model.replace('\\', "\\\\").replace('"', "\\\"");
-        cfg.push_str(&format!("model = \"{escaped}\"\n"));
-    }
-    if !effort.is_empty() {
-        let escaped = effort.replace('\\', "\\\\").replace('"', "\\\"");
-        cfg.push_str(&format!("model_reasoning_effort = \"{escaped}\"\n"));
-    }
-    cfg.push_str("\n[features]\nhooks = false\nplugins = false\napps = false\n");
-
-    std::fs::write(codex_home.join("config.toml"), cfg)?;
-    Ok(codex_home)
-}
-
-/// Validate `(model, effort)` compatibility before spawning Codex CLI.
-pub fn validate_codex_model_effort(model: &str, effort: &str) -> Result<()> {
-    let e = effort.trim();
-    if e.is_empty() {
-        return Ok(());
-    }
-    let lower_e = e.to_ascii_lowercase();
-    if !matches!(
-        lower_e.as_str(),
-        "minimal" | "low" | "medium" | "high" | "xhigh"
-    ) {
-        return Err(BellhopError::Config(format!(
-            "Unsupported Codex reasoning effort '{e}' (expected minimal|low|medium|high|xhigh)."
-        )));
-    }
-    let lower_m = model.trim().to_ascii_lowercase();
-    if lower_m.contains("mini") && lower_e == "xhigh" {
-        return Err(BellhopError::Config(format!(
-            "Codex model '{model}' does not support effort 'xhigh'."
-        )));
-    }
-    Ok(())
-}
-
-fn find_codex_auth_json() -> Option<PathBuf> {
-    if let Some(codex_home) = std::env::var_os("CODEX_HOME")
-        && !codex_home.is_empty()
-    {
-        let p = PathBuf::from(codex_home).join("auth.json");
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .filter(|s| !s.is_empty())?;
-    let p = PathBuf::from(home).join(".codex").join("auth.json");
-    p.is_file().then_some(p)
-}
+pub use super::codex_home::{prepare_ephemeral_codex_home, validate_codex_model_effort};
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
     use crate::global_config::{AuthRoute, BillingMode, OveragePolicy};
     use crate::providers::{ProviderRequest, run_provider};
     use tempfile::TempDir;

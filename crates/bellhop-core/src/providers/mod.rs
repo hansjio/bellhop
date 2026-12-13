@@ -1,6 +1,7 @@
 //! Tier-1 provider adapters (`claude`, `codex`, `agy`, `gemini`, and local OpenAI-compatible HTTP).
 
 pub mod cli_adapters;
+pub mod codex_home;
 pub mod local_http;
 
 use std::collections::BTreeMap;
@@ -129,13 +130,24 @@ pub fn run_provider(
     }
 
     let scratch = TempDir::new()?;
+    let mut _codex_home_guard = None;
     if entry.kind == ProviderKind::Codex {
-        let codex_home = cli_adapters::prepare_ephemeral_codex_home(entry, req, scratch.path())?;
+        let guard = codex_home::prepare_codex_home(entry, req, scratch.path())?;
+        #[cfg(windows)]
+        if !codex_home::codex_windows_sandbox_is_initialized(guard.path()) {
+            use std::io::Write;
+            eprintln!(
+                "bellhop-ai: Codex Windows sandbox setup not found in '{}' — administrator approval (UAC) is needed once on this first run.",
+                guard.path().display()
+            );
+            let _ = std::io::stderr().flush();
+        }
         allowlist_env.retain(|(k, _)| k != "CODEX_HOME");
         allowlist_env.push((
             "CODEX_HOME".to_string(),
-            codex_home.to_string_lossy().into_owned(),
+            guard.path().to_string_lossy().into_owned(),
         ));
+        _codex_home_guard = Some(guard);
     }
     let (argv, stdin_prompt) = cli_adapters::build_isolated_cli_argv(entry, req, scratch.path())?;
     let out = run_argv_allowlist_env(
