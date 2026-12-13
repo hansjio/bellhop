@@ -32,12 +32,19 @@ The first time in a repo, you can run `bellhop-ai verify --rules-only --base <sh
 
 ```yaml
 - uses: actions/checkout@v4
-  with: { fetch-depth: 0 }
-- run: cargo install --locked --git https://github.com/hansjio/bellhop bellhop-cli
-- run: bellhop-ai verify --ci --rules-only   # or `bellhop-ai verify --ci` to also run tests
+  with:
+    fetch-depth: 0
+    persist-credentials: false
+- uses: hansjio/bellhop@v1
+  # Safe default: rules-only: 'true' (zero config, zero PR code execution).
+  # Optional:
+  # with:
+  #   upload-sarif: 'true'   # requires `permissions: { security-events: write }`
+  #   only-bots: 'true'      # audit only bot / autonomous PRs
+  #   rules-only: 'false'    # also run your .bellhop.toml test_command (use isolated runner!)
 ```
 
-In `--ci` mode Bellhop compares against the pull request's target branch automatically and reads its settings from that branch, so a PR can't quietly change the rules. Add `--rules-only` for zero-config, zero-code-execution PR rule checks (reports incomplete verification since tests do not run); without `--rules-only`, `verify --ci` **runs your test command on the PR's code**, so for untrusted pull requests use an isolated runner with no secrets. Prebuilt binaries (`SHA256SUMS.txt` + `.tar.gz`/`.zip`) are attached to tagged releases (starting with `v0.3.1`) via `.github/workflows/release.yml`.
+The action downloads a prebuilt binary in seconds and verifies it against `SHA256SUMS.txt` (no Rust toolchain needed). In `--ci` mode Bellhop compares against the pull request's target branch automatically and reads its settings from that branch, so a PR can't quietly change the rules. By default (`rules-only: 'true'`), it runs zero-config diff and rule checks without executing PR code (reporting incomplete verification since tests do not run); set `rules-only: 'false'` to also run your test command, and use an isolated runner with no secrets for untrusted pull requests. Prebuilt binaries (`x86_64` & `aarch64` Linux, `aarch64` & `x86_64` macOS, `x86_64` Windows) with `SHA256SUMS.txt` and GitHub Build Provenance Attestations are attached to tagged releases via `.github/workflows/release.yml`.
 
 ## Does it cry wolf?
 

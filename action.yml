@@ -1,0 +1,398 @@
+name: 'Bellhop Truth Gate'
+description: 'Fast, zero-token deterministic Truth Gate for AI-written code using prebuilt SHA-256 verified binaries.'
+branding:
+  icon: 'shield'
+  color: 'blue'
+
+inputs:
+  version:
+    description: 'Bellhop release tag to download (e.g. v0.4.0) or "latest".'
+    required: false
+    default: 'latest'
+  rules-only:
+    description: 'Scan diffs and rules without running test commands (safe zero-config default for untrusted PRs).'
+    required: false
+    default: 'true'
+  base:
+    description: 'Base git ref or commit SHA to compare against (auto-detected on pull requests and push events).'
+    required: false
+    default: ''
+  working-directory:
+    description: 'Repository directory to verify.'
+    required: false
+    default: '.'
+  sarif:
+    description: 'Path for the generated SARIF 2.1.0 report (relative paths resolve under working-directory).'
+    required: false
+    default: '.bellhop/verify.sarif'
+  upload-sarif:
+    description: 'Upload the SARIF report to GitHub Code Scanning (requires security-events: write permission).'
+    required: false
+    default: 'false'
+  sarif-category:
+    description: 'Category identifier passed to github/codeql-action/upload-sarif.'
+    required: false
+    default: 'bellhop-ai'
+  strict-flaky:
+    description: 'Run the test suite twice to detect flaky tests (only when rules-only is false).'
+    required: false
+    default: 'false'
+  task-type:
+    description: 'Task classification passed to bellhop-ai verify (general or bugfix).'
+    required: false
+    default: 'general'
+  timeout:
+    description: 'Maximum seconds to wait for the test command before timing out.'
+    required: false
+    default: ''
+  only-bots:
+    description: 'When true, run verification only when the PR author or actor is a bot or listed in bot-authors.'
+    required: false
+    default: 'false'
+  bot-authors:
+    description: 'Comma-separated list of additional author logins treated as bots when only-bots is true.'
+    required: false
+    default: ''
+  github-token:
+    description: 'GitHub token used only to download release binaries (never passed to bellhop-ai verify).'
+    required: false
+    default: ${{ github.token }}
+  binary-path:
+    description: 'Optional path to a pre-installed bellhop-ai binary (skips release download).'
+    required: false
+    default: ''
+
+outputs:
+  status:
+    description: 'Verification outcome (PASSED, BLOCKED, SKIPPED, or ERROR).'
+    value: ${{ steps.gate.outputs.should_run != 'true' && 'SKIPPED' || steps.verify.outputs.status || 'ERROR' }}
+  exit-code:
+    description: 'Process exit code (0 on PASSED/SKIPPED, 2 on BLOCKED, non-zero on ERROR).'
+    value: ${{ steps.gate.outputs.should_run != 'true' && '0' || steps.verify.outputs.exit_code || '1' }}
+  sarif-file:
+    description: 'Path to the generated SARIF file, if created.'
+    value: ${{ steps.verify.outputs.sarif_file || '' }}
+  version:
+    description: 'Resolved bellhop-ai version tag (or "local" when binary-path is used).'
+    value: ${{ steps.install.outputs.version || '' }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Evaluate bot filter
+      id: gate
+      shell: bash
+      env:
+        INPUT_ONLY_BOTS: ${{ inputs.only-bots }}
+        INPUT_BOT_AUTHORS: ${{ inputs.bot-authors }}
+        GITHUB_EVENT_NAME: ${{ github.event_name }}
+        PR_AUTHOR_LOGIN: ${{ github.event.pull_request.user.login }}
+        PR_AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
+        GITHUB_ACTOR: ${{ github.actor }}
+      run: |
+        set -euo pipefail
+        case "$INPUT_ONLY_BOTS" in
+          true) ;;
+          false)
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+            ;;
+          *)
+            echo "::error::Invalid only-bots value '${INPUT_ONLY_BOTS}'; expected 'true' or 'false'."
+            exit 1
+            ;;
+        esac
+
+        author=""
+        is_bot=false
+        if [ "$GITHUB_EVENT_NAME" = "pull_request" ] || [ "$GITHUB_EVENT_NAME" = "pull_request_target" ]; then
+          author="$PR_AUTHOR_LOGIN"
+          if [ "$PR_AUTHOR_TYPE" = "Bot" ]; then
+            is_bot=true
+          fi
+        else
+          author="$GITHUB_ACTOR"
+        fi
+
+        author_lc=$(printf '%s' "$author" | tr '[:upper:]' '[:lower:]')
+        case "$author_lc" in
+          *"[bot]") is_bot=true ;;
+        esac
+
+        if [ "$is_bot" = "false" ] && [ -n "$INPUT_BOT_AUTHORS" ]; then
+          IFS=',' read -ra extra_bots <<< "$INPUT_BOT_AUTHORS"
+          for entry in "${extra_bots[@]}"; do
+            trimmed=$(printf '%s' "$entry" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]')
+            if [ -n "$trimmed" ] && [ "$trimmed" = "$author_lc" ]; then
+              is_bot=true
+              break
+            fi
+          done
+        fi
+
+        if [ "$is_bot" = "true" ]; then
+          echo "should_run=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "Skipping Bellhop Truth Gate because only-bots=true and author '${author}' is not a bot."
+          echo "should_run=false" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Install bellhop-ai
+      id: install
+      if: steps.gate.outputs.should_run == 'true'
+      shell: bash
+      env:
+        INPUT_BINARY_PATH: ${{ inputs.binary-path }}
+        INPUT_VERSION: ${{ inputs.version }}
+        GH_TOKEN: ${{ inputs.github-token }}
+      run: |
+        set -euo pipefail
+        if [ -n "$INPUT_BINARY_PATH" ]; then
+          if [ ! -f "$INPUT_BINARY_PATH" ]; then
+            echo "::error::Provided binary-path does not exist: $INPUT_BINARY_PATH"
+            exit 1
+          fi
+          echo "binary=$INPUT_BINARY_PATH" >> "$GITHUB_OUTPUT"
+          echo "version=local" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+
+        case "${RUNNER_OS}:${RUNNER_ARCH}" in
+          Linux:X64)
+            target="x86_64-unknown-linux-gnu"
+            archive="tar.gz"
+            bin_name="bellhop-ai"
+            ;;
+          Linux:ARM64)
+            target="aarch64-unknown-linux-gnu"
+            archive="tar.gz"
+            bin_name="bellhop-ai"
+            ;;
+          macOS:ARM64)
+            target="aarch64-apple-darwin"
+            archive="tar.gz"
+            bin_name="bellhop-ai"
+            ;;
+          macOS:X64)
+            target="x86_64-apple-darwin"
+            archive="tar.gz"
+            bin_name="bellhop-ai"
+            ;;
+          Windows:X64)
+            target="x86_64-pc-windows-msvc"
+            archive="zip"
+            bin_name="bellhop-ai.exe"
+            ;;
+          *)
+            echo "::error::Unsupported runner platform: ${RUNNER_OS}/${RUNNER_ARCH}"
+            exit 1
+            ;;
+        esac
+
+        curl_auth=()
+        if [ -n "${GH_TOKEN:-}" ]; then
+          curl_auth=(-H "Authorization: Bearer ${GH_TOKEN}")
+        fi
+
+        tag="$INPUT_VERSION"
+        if [ -z "$tag" ] || [ "$tag" = "latest" ]; then
+          api_json=$(curl -fsSL --retry 3 --retry-delay 2 \
+            -H "Accept: application/vnd.github+json" \
+            "${curl_auth[@]}" \
+            "https://api.github.com/repos/hansjio/bellhop/releases/latest")
+          if command -v jq >/dev/null 2>&1; then
+            tag=$(printf '%s' "$api_json" | jq -r '.tag_name')
+          else
+            tag=$(printf '%s' "$api_json" | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
+          fi
+        fi
+
+        if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+          echo "::error::Invalid or unresolved Bellhop release tag: '$tag'"
+          exit 1
+        fi
+
+        archive_name="bellhop-ai-${tag}-${target}.${archive}"
+        base_url="https://github.com/hansjio/bellhop/releases/download/${tag}"
+        work_dir=$(mktemp -d "${RUNNER_TEMP}/bellhop-install.XXXXXX")
+        archive_path="${work_dir}/${archive_name}"
+        sums_path="${work_dir}/SHA256SUMS.txt"
+        extract_dir="${work_dir}/dist"
+        mkdir -p "$extract_dir"
+
+        curl -fsSL --retry 3 --retry-delay 2 "${base_url}/${archive_name}" -o "$archive_path"
+        curl -fsSL --retry 3 --retry-delay 2 "${base_url}/SHA256SUMS.txt" -o "$sums_path"
+
+        expected_sha=$(awk -v f="$archive_name" '{
+          name=$2; sub(/^.*\//, "", name); sub(/^\*/, "", name);
+          if (name == f) { print $1; exit }
+        }' "$sums_path")
+        if [ -z "$expected_sha" ]; then
+          echo "::error::Missing checksum entry for ${archive_name} in SHA256SUMS.txt"
+          exit 1
+        fi
+
+        if command -v sha256sum >/dev/null 2>&1; then
+          actual_sha=$(cd "$work_dir" && sha256sum "$archive_name" | awk '{print $1}')
+        elif command -v shasum >/dev/null 2>&1; then
+          actual_sha=$(cd "$work_dir" && shasum -a 256 "$archive_name" | awk '{print $1}')
+        else
+          echo "::error::No SHA-256 verification tool (sha256sum or shasum) available."
+          exit 1
+        fi
+        actual_sha="${actual_sha#\\}"
+
+        if [ "$expected_sha" != "$actual_sha" ]; then
+          echo "::error::SHA-256 mismatch for ${archive_name}: expected ${expected_sha}, got ${actual_sha}"
+          exit 1
+        fi
+
+        if [ "$archive" = "tar.gz" ]; then
+          tar -xzf "$archive_path" -C "$extract_dir"
+        else
+          if command -v unzip >/dev/null 2>&1; then
+            unzip -q "$archive_path" -d "$extract_dir"
+          elif command -v 7z >/dev/null 2>&1; then
+            7z x -y "-o${extract_dir}" "$archive_path" >/dev/null
+          else
+            win_archive=$(cygpath -w "$archive_path")
+            win_extract=$(cygpath -w "$extract_dir")
+            WIN_ARCHIVE="$win_archive" WIN_EXTRACT="$win_extract" powershell.exe -NoProfile -Command 'Expand-Archive -LiteralPath $env:WIN_ARCHIVE -DestinationPath $env:WIN_EXTRACT -Force'
+          fi
+        fi
+
+        bin_path="${extract_dir}/${bin_name}"
+        if [ ! -f "$bin_path" ]; then
+          echo "::error::Expected binary not found after extraction: $bin_path"
+          exit 1
+        fi
+        if [ "$RUNNER_OS" != "Windows" ]; then
+          chmod +x "$bin_path"
+        fi
+
+        echo "binary=$bin_path" >> "$GITHUB_OUTPUT"
+        echo "version=$tag" >> "$GITHUB_OUTPUT"
+
+    - name: Run bellhop-ai verify
+      id: verify
+      if: steps.gate.outputs.should_run == 'true'
+      shell: bash
+      env:
+        BELLHOP_BIN: ${{ steps.install.outputs.binary }}
+        INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        INPUT_RULES_ONLY: ${{ inputs.rules-only }}
+        INPUT_BASE: ${{ inputs.base }}
+        INPUT_SARIF: ${{ inputs.sarif }}
+        INPUT_STRICT_FLAKY: ${{ inputs.strict-flaky }}
+        INPUT_TASK_TYPE: ${{ inputs.task-type }}
+        INPUT_TIMEOUT: ${{ inputs.timeout }}
+        GITHUB_EVENT_NAME: ${{ github.event_name }}
+        GITHUB_EVENT_BEFORE: ${{ github.event.before }}
+      run: |
+        set -euo pipefail
+        workdir="${INPUT_WORKING_DIRECTORY:-.}"
+        args=("verify" "$workdir" "--ci")
+
+        case "$INPUT_RULES_ONLY" in
+          true) args+=("--rules-only") ;;
+          false) ;;
+          *)
+            echo "::error::Invalid rules-only value '${INPUT_RULES_ONLY}'; expected 'true' or 'false'."
+            exit 1
+            ;;
+        esac
+
+        case "$INPUT_STRICT_FLAKY" in
+          true) args+=("--strict-flaky") ;;
+          false) ;;
+          *)
+            echo "::error::Invalid strict-flaky value '${INPUT_STRICT_FLAKY}'; expected 'true' or 'false'."
+            exit 1
+            ;;
+        esac
+
+        base_arg="$INPUT_BASE"
+        if [ -z "$base_arg" ] && [ "$GITHUB_EVENT_NAME" = "push" ]; then
+          if [ -n "${GITHUB_EVENT_BEFORE:-}" ] && [ "$GITHUB_EVENT_BEFORE" != "0000000000000000000000000000000000000000" ]; then
+            if git -C "$workdir" cat-file -e "${GITHUB_EVENT_BEFORE}^{commit}" 2>/dev/null; then
+              base_arg="$GITHUB_EVENT_BEFORE"
+            else
+              echo "::warning::Base commit ${GITHUB_EVENT_BEFORE} not found in local git history (shallow clone?); running without --base."
+            fi
+          fi
+        fi
+        if [ -n "$base_arg" ]; then
+          args+=("--base" "$base_arg")
+        fi
+
+        sarif_path=""
+        if [ -n "$INPUT_SARIF" ]; then
+          case "$INPUT_SARIF" in
+            /*|[A-Za-z]:/*|[A-Za-z]:\\*) sarif_path="$INPUT_SARIF" ;;
+            *) sarif_path="${workdir%/}/${INPUT_SARIF}" ;;
+          esac
+          if [ -L "$sarif_path" ]; then
+            echo "::error::Refusing to write SARIF to symlink: $sarif_path"
+            exit 1
+          fi
+          rm -f "$sarif_path"
+          args+=("--sarif" "$sarif_path")
+        fi
+
+        if [ -n "$INPUT_TASK_TYPE" ]; then
+          args+=("--task-type" "$INPUT_TASK_TYPE")
+        fi
+        if [ -n "$INPUT_TIMEOUT" ]; then
+          args+=("--timeout" "$INPUT_TIMEOUT")
+        fi
+
+        set +e
+        "$BELLHOP_BIN" "${args[@]}"
+        rc=$?
+        set -e
+
+        sarif_exists="false"
+        sarif_out=""
+        if [ -n "$sarif_path" ] && [ -f "$sarif_path" ] && [ ! -L "$sarif_path" ]; then
+          sarif_exists="true"
+          sarif_out="$sarif_path"
+        fi
+
+        case "$rc" in
+          0) status="PASSED" ;;
+          2)
+            if [ -n "$sarif_path" ] && [ "$sarif_exists" != "true" ]; then
+              status="ERROR"
+            else
+              status="BLOCKED"
+            fi
+            ;;
+          *) status="ERROR" ;;
+        esac
+
+        {
+          echo "status=$status"
+          echo "exit_code=$rc"
+          echo "sarif_exists=$sarif_exists"
+          echo "sarif_file=$sarif_out"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Upload SARIF to GitHub Code Scanning
+      id: upload-sarif
+      if: always() && steps.gate.outputs.should_run == 'true' && inputs.upload-sarif == 'true' && steps.verify.outputs.sarif_exists == 'true'
+      uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+      with:
+        sarif_file: ${{ steps.verify.outputs.sarif_file }}
+        category: ${{ inputs.sarif-category }}
+
+    - name: Finalize exit status
+      id: finalize
+      if: always() && steps.gate.outputs.should_run == 'true'
+      shell: bash
+      env:
+        VERIFY_RC: ${{ steps.verify.outputs.exit_code }}
+      run: |
+        rc="${VERIFY_RC:-1}"
+        if [ "$rc" != "0" ]; then
+          exit "$rc"
+        fi

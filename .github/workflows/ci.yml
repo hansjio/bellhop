@@ -44,4 +44,76 @@ jobs:
 
       - name: Run fork-safe Truth Gate on PR
         if: github.event_name == 'pull_request'
-        run: cargo run --bin bellhop-ai -- verify --ci --sarif bellhop-verify.sarif
+        run: cargo run --bin bellhop-ai -- verify --ci --sarif .bellhop/verify.sarif
+
+      - name: Smoke-test composite action (local binary, rules-only)
+        id: action-local
+        if: github.event_name == 'pull_request'
+        uses: ./
+        with:
+          binary-path: target/debug/bellhop-ai${{ runner.os == 'Windows' && '.exe' || '' }}
+          rules-only: 'true'
+          sarif: .bellhop/action-local.sarif
+
+      - name: Assert local action outputs and SARIF
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          ACTION_STATUS: ${{ steps.action-local.outputs.status }}
+          SARIF_FILE: ${{ steps.action-local.outputs.sarif-file }}
+        run: |
+          set -euo pipefail
+          test "$ACTION_STATUS" = "PASSED"
+          test -f "$SARIF_FILE"
+          grep -q '"2.1.0"' "$SARIF_FILE"
+
+      - name: Smoke-test composite action (only-bots filter)
+        id: action-bots
+        if: github.event_name == 'pull_request' && github.event.pull_request.user.type != 'Bot'
+        uses: ./
+        with:
+          only-bots: 'true'
+
+      - name: Assert only-bots skip behavior
+        if: github.event_name == 'pull_request' && github.event.pull_request.user.type != 'Bot'
+        shell: bash
+        env:
+          ACTION_STATUS: ${{ steps.action-bots.outputs.status }}
+        run: |
+          set -euo pipefail
+          test "$ACTION_STATUS" = "SKIPPED"
+
+      - name: Prepare temp repo for release download smoke test
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="${RUNNER_TEMP}/action-download-smoke"
+          rm -rf "$dir"
+          mkdir -p "$dir"
+          git -C "$dir" init -q
+          printf 'hello\n' > "${dir}/README.md"
+          git -C "$dir" add README.md
+          git -C "$dir" -c user.name="CI" -c user.email="ci-smoke.local" commit -q -m "chore: init smoke repo"
+
+      - name: Smoke-test composite action (v0.3.1 release download + SHA-256)
+        id: action-download
+        if: github.event_name == 'pull_request'
+        uses: ./
+        with:
+          version: v0.3.1
+          rules-only: 'false'
+          base: HEAD
+          working-directory: ${{ runner.temp }}/action-download-smoke
+          sarif: .bellhop/download-smoke.sarif
+
+      - name: Assert release download smoke outputs
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          ACTION_STATUS: ${{ steps.action-download.outputs.status }}
+          ACTION_VERSION: ${{ steps.action-download.outputs.version }}
+        run: |
+          set -euo pipefail
+          test "$ACTION_STATUS" = "PASSED"
+          test "$ACTION_VERSION" = "v0.3.1"
