@@ -157,13 +157,18 @@ pub(super) fn emit_ci_outputs(report: &VerifyReport, sarif_out: Option<&Path>) -
 /// Build a SARIF 2.1.0 JSON document from a [`VerifyReport`].
 pub fn build_sarif_json(report: &VerifyReport) -> serde_json::Value {
     let mut results = Vec::new();
-    let mut rules_map: BTreeMap<&str, (&str, String)> = BTreeMap::new();
+    let mut rules_map: BTreeMap<&str, (&str, String, &str)> = BTreeMap::new();
 
     for b in &report.hard_blocks {
         rules_map.entry(b.rule_id.as_str()).or_insert_with(|| {
             (
                 "error",
-                format!("Bellhop Tier-1 Hard Block: {}", b.rule_id),
+                if b.message.is_empty() {
+                    format!("Bellhop Tier-1 Hard Block: {}", b.rule_id)
+                } else {
+                    b.message.clone()
+                },
+                b.remediation.as_str(),
             )
         });
         results.push(sarif_result(b, "error"));
@@ -172,7 +177,12 @@ pub fn build_sarif_json(report: &VerifyReport) -> serde_json::Value {
         rules_map.entry(a.rule_id.as_str()).or_insert_with(|| {
             (
                 "warning",
-                format!("Bellhop Tier-2 Advisory: {}", a.rule_id),
+                if a.message.is_empty() {
+                    format!("Bellhop Tier-2 Advisory: {}", a.rule_id)
+                } else {
+                    a.message.clone()
+                },
+                a.remediation.as_str(),
             )
         });
         results.push(sarif_result(a, "warning"));
@@ -180,20 +190,24 @@ pub fn build_sarif_json(report: &VerifyReport) -> serde_json::Value {
 
     let rules: Vec<serde_json::Value> = rules_map
         .into_iter()
-        .map(|(id, (level, fallback_desc))| {
+        .map(|(id, (level, fallback_desc, finding_remediation))| {
             let spec = lookup_rule(id);
             let short_desc = spec.map(|s| s.summary.to_string()).unwrap_or(fallback_desc);
+            let remediation = spec
+                .map(|s| s.remediation)
+                .filter(|r| !r.is_empty())
+                .or_else(|| (!finding_remediation.is_empty()).then_some(finding_remediation));
             let mut obj = serde_json::json!({
                 "id": id,
                 "shortDescription": { "text": short_desc },
                 "defaultConfiguration": { "level": level },
             });
-            if let Some(spec) = spec
+            if let Some(help_text) = remediation
                 && let Some(map) = obj.as_object_mut()
             {
                 map.insert(
                     "help".to_string(),
-                    serde_json::json!({ "text": spec.remediation }),
+                    serde_json::json!({ "text": help_text }),
                 );
             }
             obj

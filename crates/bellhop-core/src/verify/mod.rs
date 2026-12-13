@@ -5,6 +5,7 @@
 
 mod catch_rate;
 mod checks;
+mod custom_rules;
 mod fpr;
 mod golang;
 mod js_ts;
@@ -109,6 +110,30 @@ impl GateFinding {
             file,
             line,
         )
+    }
+
+    /// Construct a custom-rule finding without looking up a built-in catalog entry.
+    pub fn custom(
+        rule_id: String,
+        tier: RuleTier,
+        message: String,
+        file: Option<String>,
+        line: Option<usize>,
+        remediation: String,
+    ) -> Self {
+        let severity = match tier {
+            RuleTier::Tier1HardBlock => RuleSeverity::Error,
+            RuleTier::Tier2Advisory => RuleSeverity::Warning,
+        };
+        Self {
+            rule_id,
+            tier,
+            severity,
+            message,
+            file,
+            line: line.filter(|&n| n >= 1),
+            remediation,
+        }
     }
 
     fn with_tier(
@@ -417,6 +442,21 @@ fn verify_staged_inner(repo_path: &Path, opts: &VerifyOptions) -> Result<VerifyR
     if staged_diff.status_code == 0 {
         let diff_text = String::from_utf8_lossy(&staged_diff.stdout);
         checks::scan_diff_text_heuristics(&diff_text, &cfg, &mut advisories);
+        if !cfg.custom_rules.is_empty() {
+            custom_rules::evaluate_custom_rules_on_diff(
+                &cfg.custom_rules,
+                &changed_files,
+                &diff_text,
+                &cfg,
+                &mut hard_blocks,
+                &mut advisories,
+            )?;
+        }
+    } else if !cfg.custom_rules.is_empty() {
+        return Err(BellhopError::Git(format!(
+            "git diff --cached -U0 failed: {}",
+            staged_diff.stderr.trim()
+        )));
     }
 
     let status = if hard_blocks.is_empty() {
@@ -653,6 +693,32 @@ fn verify_repo_inner(
             &head_sha,
             &changed_files,
             &cfg,
+            &mut advisories,
+        )?;
+    }
+    if !cfg.custom_rules.is_empty() {
+        let mut custom_diff = if let Some(base) = &base_sha {
+            git.run_checked(&["diff", "-U0", "--no-renames", &format!("{base}..{head_sha}")])?
+        } else if head_sha != "UNBORN" {
+            git.run_checked(&["show", "--format=", "-U0", "--no-renames", &head_sha])?
+        } else {
+            String::new()
+        };
+        if opts.allow_dirty {
+            let dirty_diff = git.run_checked(&["diff", "-U0", "--no-renames"])?;
+            if !dirty_diff.is_empty() {
+                if !custom_diff.is_empty() && !custom_diff.ends_with('\n') {
+                    custom_diff.push('\n');
+                }
+                custom_diff.push_str(&dirty_diff);
+            }
+        }
+        custom_rules::evaluate_custom_rules_on_diff(
+            &cfg.custom_rules,
+            &changed_files,
+            &custom_diff,
+            &cfg,
+            &mut hard_blocks,
             &mut advisories,
         )?;
     }
@@ -1034,16 +1100,19 @@ fn load_config_for_gate(
     base_ref: Option<&str>,
     ci_mode: bool,
 ) -> Result<crate::config::LoadedProjectConfig> {
-    if ci_mode && let Some(base) = base_ref {
-        match git.show_file_at_ref(base, ".bellhop.toml")? {
-            Some(text) => return ProjectConfig::parse_str(&text),
-            None => {
-                return Ok(crate::config::LoadedProjectConfig {
-                    config: ProjectConfig::default(),
-                    warnings: Vec::new(),
-                });
-            }
-        }
+    if ci_mode {
+        let Some(base) = base_ref else {
+            return Err(BellhopError::Config(
+                "`--ci` mode requires a trusted base ref (pass `--base <ref>` or set `GITHUB_BASE_REF`) so `.bellhop.toml` is never loaded from untrusted PR head.".into(),
+            ));
+        };
+        return match git.show_file_at_ref(base, ".bellhop.toml")? {
+            Some(text) => ProjectConfig::parse_str(&text),
+            None => Ok(crate::config::LoadedProjectConfig {
+                config: ProjectConfig::default(),
+                warnings: Vec::new(),
+            }),
+        };
     }
     ProjectConfig::load_from_repo(repo_root)
 }

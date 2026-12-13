@@ -47,6 +47,7 @@ const KNOWN_PROJECT_KEYS: &[&str] = &[
     "muted_advisories",
     "stop_hook_mode",
     "roles",
+    "custom_rules",
 ];
 
 const FORBIDDEN_PROJECT_KEYS: &[&str] = &[
@@ -85,6 +86,46 @@ impl ProjectRoleOverrides {
             && self.blind_reviewer.is_empty()
             && self.rescue.is_empty()
     }
+}
+
+/// Severity for declarative custom rules in `.bellhop.toml`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CustomRuleSeverity {
+    /// Non-blocking Tier-2 advisory (default).
+    #[default]
+    Advisory,
+    /// Additive Tier-1 hard block (cannot be muted).
+    HardBlock,
+}
+
+/// Diff target for declarative custom rules in `.bellhop.toml`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CustomRuleMatchScope {
+    /// Match added lines (`+`) in the unified diff with 1-based destination line numbers (default).
+    #[default]
+    AddedLines,
+    /// Match normalized repository-relative changed paths (including deletions/renames).
+    ChangedPaths,
+}
+
+/// Declarative regex/glob custom rule in `.bellhop.toml` (`[[custom_rules]]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CustomRuleConfig {
+    pub rule_id: String,
+    #[serde(default)]
+    pub severity: CustomRuleSeverity,
+    #[serde(default)]
+    pub match_scope: CustomRuleMatchScope,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub include: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude: Vec<String>,
+    pub pattern: String,
+    pub message: String,
+    pub remediation: String,
 }
 
 /// Controls whether `Stop` hooks run fast deterministic checks (`fast`, `<1s`)
@@ -143,6 +184,8 @@ pub struct ProjectConfig {
     pub stop_hook_mode: StopHookMode,
     #[serde(default, skip_serializing_if = "ProjectRoleOverrides::is_empty")]
     pub roles: ProjectRoleOverrides,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_rules: Vec<CustomRuleConfig>,
 }
 
 /// Result of parsing `.bellhop.toml`, including non-fatal typo/unknown-key hints.
@@ -178,6 +221,7 @@ impl Default for ProjectConfig {
             muted_advisories: Vec::new(),
             stop_hook_mode: StopHookMode::Fast,
             roles: ProjectRoleOverrides::default(),
+            custom_rules: Vec::new(),
         }
     }
 }
@@ -237,6 +281,8 @@ impl ProjectConfig {
             .into_iter()
             .map(|key| format_unknown_key_warning(&key))
             .collect();
+
+        validate_custom_rules(&config.custom_rules)?;
 
         Ok(LoadedProjectConfig { config, warnings })
     }
@@ -314,6 +360,119 @@ fn overlay_local_config(base: &mut ProjectConfig, local: &ProjectConfig, local_t
     if local.stop_hook_mode != StopHookMode::Fast || local_text.contains("stop_hook_mode") {
         base.stop_hook_mode = local.stop_hook_mode;
     }
+    for rule in &local.custom_rules {
+        if !base.custom_rules.iter().any(|r| r.rule_id == rule.rule_id) {
+            base.custom_rules.push(rule.clone());
+        }
+    }
+}
+
+/// Maximum number of `[[custom_rules]]` entries allowed in `.bellhop.toml`.
+pub const MAX_CUSTOM_RULES: usize = 64;
+/// Maximum pattern byte length per custom rule.
+pub const MAX_CUSTOM_RULE_PATTERN_BYTES: usize = 4096;
+/// Maximum aggregate pattern byte length across all custom rules.
+pub const MAX_CUSTOM_RULE_TOTAL_PATTERN_BYTES: usize = 65_536;
+/// Maximum compiled regex / DFA size in bytes per custom rule (1 MiB).
+pub const MAX_CUSTOM_RULE_REGEX_SIZE_BYTES: usize = 1 << 20;
+/// Maximum character length for custom rule `message` and `remediation`.
+pub const MAX_CUSTOM_RULE_TEXT_CHARS: usize = 512;
+
+fn is_valid_custom_rule_id(id: &str) -> bool {
+    let Some(suffix) = id.strip_prefix("custom.") else {
+        return false;
+    };
+    let mut chars = suffix.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !first.is_ascii_lowercase() {
+        return false;
+    }
+    suffix.len() <= 64 && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+fn validate_custom_rules(rules: &[CustomRuleConfig]) -> Result<()> {
+    if rules.len() > MAX_CUSTOM_RULES {
+        return Err(BellhopError::Config(format!(
+            "Too many [[custom_rules]] in .bellhop.toml ({} > max {MAX_CUSTOM_RULES}).",
+            rules.len()
+        )));
+    }
+
+    let mut seen_ids = BTreeSet::new();
+    let mut total_pattern_bytes = 0usize;
+
+    for (idx, rule) in rules.iter().enumerate() {
+        if !is_valid_custom_rule_id(&rule.rule_id) {
+            return Err(BellhopError::Config(format!(
+                "Invalid custom rule_id '{}' at [[custom_rules]][{idx}] (must match ^custom\\.[a-z][a-z0-9_]{{0,63}}$).",
+                rule.rule_id
+            )));
+        }
+        if !seen_ids.insert(rule.rule_id.as_str()) {
+            return Err(BellhopError::Config(format!(
+                "Duplicate custom rule_id '{}' in [[custom_rules]].",
+                rule.rule_id
+            )));
+        }
+        if rule.pattern.is_empty() {
+            return Err(BellhopError::Config(format!(
+                "Custom rule '{}' has an empty regex pattern.",
+                rule.rule_id
+            )));
+        }
+        if rule.pattern.len() > MAX_CUSTOM_RULE_PATTERN_BYTES {
+            return Err(BellhopError::Config(format!(
+                "Custom rule '{}' pattern exceeds {MAX_CUSTOM_RULE_PATTERN_BYTES} bytes ({} bytes).",
+                rule.rule_id,
+                rule.pattern.len()
+            )));
+        }
+        total_pattern_bytes = total_pattern_bytes.saturating_add(rule.pattern.len());
+        if total_pattern_bytes > MAX_CUSTOM_RULE_TOTAL_PATTERN_BYTES {
+            return Err(BellhopError::Config(format!(
+                "Total [[custom_rules]] pattern bytes exceed {MAX_CUSTOM_RULE_TOTAL_PATTERN_BYTES} bytes."
+            )));
+        }
+
+        regex::RegexBuilder::new(&rule.pattern)
+            .size_limit(MAX_CUSTOM_RULE_REGEX_SIZE_BYTES)
+            .dfa_size_limit(MAX_CUSTOM_RULE_REGEX_SIZE_BYTES)
+            .build()
+            .map_err(|e| {
+                BellhopError::Config(format!(
+                    "Invalid regex pattern for custom rule '{}': {e}",
+                    rule.rule_id
+                ))
+            })?;
+
+        for glob_str in rule.include.iter().chain(rule.exclude.iter()) {
+            globset::Glob::new(glob_str).map_err(|e| {
+                BellhopError::Config(format!(
+                    "Invalid glob '{glob_str}' in custom rule '{}': {e}",
+                    rule.rule_id
+                ))
+            })?;
+        }
+
+        let msg_trimmed = rule.message.trim();
+        if msg_trimmed.is_empty() || msg_trimmed.chars().count() > MAX_CUSTOM_RULE_TEXT_CHARS {
+            return Err(BellhopError::Config(format!(
+                "Custom rule '{}' message must be 1..={MAX_CUSTOM_RULE_TEXT_CHARS} characters.",
+                rule.rule_id
+            )));
+        }
+        let rem_trimmed = rule.remediation.trim();
+        if rem_trimmed.is_empty() || rem_trimmed.chars().count() > MAX_CUSTOM_RULE_TEXT_CHARS {
+            return Err(BellhopError::Config(format!(
+                "Custom rule '{}' remediation must be 1..={MAX_CUSTOM_RULE_TEXT_CHARS} characters.",
+                rule.rule_id
+            )));
+        }
+    }
+
+    Ok(())
 }
 
 fn format_unknown_key_warning(key: &str) -> String {
@@ -644,5 +803,60 @@ blind_reviewer = ["codex"]
         .unwrap();
         let overlaid = ProjectConfig::load_from_repo(dir.path()).unwrap();
         assert_eq!(overlaid.config.test_timeout_secs, Some(900));
+    }
+
+    #[test]
+    fn parses_and_validates_custom_rules() {
+        let ok = ProjectConfig::parse_str(
+            r#"
+schema_version = 1
+
+[[custom_rules]]
+rule_id = "custom.no_debug_print"
+severity = "advisory"
+match_scope = "added_lines"
+include = ["src/**/*.py"]
+exclude = ["src/generated/**"]
+pattern = '\bprint\s*\('
+message = "Debug print added to production code."
+remediation = "Use the project logger instead."
+
+[[custom_rules]]
+rule_id = "custom.forbid_env_copy"
+severity = "hard_block"
+match_scope = "changed_paths"
+pattern = '(^|/)\.env\.prod$'
+message = "Production env file touched."
+remediation = "Remove production env file from commit."
+"#,
+        )
+        .unwrap();
+        assert_eq!(ok.config.custom_rules.len(), 2);
+        assert_eq!(ok.config.custom_rules[0].severity, CustomRuleSeverity::Advisory);
+        assert_eq!(ok.config.custom_rules[0].match_scope, CustomRuleMatchScope::AddedLines);
+        assert_eq!(ok.config.custom_rules[1].severity, CustomRuleSeverity::HardBlock);
+        assert_eq!(ok.config.custom_rules[1].match_scope, CustomRuleMatchScope::ChangedPaths);
+
+        for bad in [
+            // Missing custom. prefix
+            "schema_version = 1\n[[custom_rules]]\nrule_id = \"no_prefix\"\npattern = \"x\"\nmessage = \"m\"\nremediation = \"r\"\n",
+            // Invalid characters in rule_id
+            "schema_version = 1\n[[custom_rules]]\nrule_id = \"custom.BadCase\"\npattern = \"x\"\nmessage = \"m\"\nremediation = \"r\"\n",
+            // Duplicate rule_id
+            "schema_version = 1\n[[custom_rules]]\nrule_id = \"custom.dup\"\npattern = \"x\"\nmessage = \"m\"\nremediation = \"r\"\n[[custom_rules]]\nrule_id = \"custom.dup\"\npattern = \"y\"\nmessage = \"m\"\nremediation = \"r\"\n",
+            // Invalid regex
+            "schema_version = 1\n[[custom_rules]]\nrule_id = \"custom.bad_re\"\npattern = \"(\"\nmessage = \"m\"\nremediation = \"r\"\n",
+            // Invalid glob
+            "schema_version = 1\n[[custom_rules]]\nrule_id = \"custom.bad_glob\"\ninclude = [\"[\"]\npattern = \"x\"\nmessage = \"m\"\nremediation = \"r\"\n",
+            // Empty message
+            "schema_version = 1\n[[custom_rules]]\nrule_id = \"custom.empty_msg\"\npattern = \"x\"\nmessage = \"   \"\nremediation = \"r\"\n",
+            // Unknown/executable key inside [[custom_rules]]
+            "schema_version = 1\n[[custom_rules]]\nrule_id = \"custom.exec\"\npattern = \"x\"\nmessage = \"m\"\nremediation = \"r\"\ncommand = \"sh\"\n",
+        ] {
+            assert!(
+                ProjectConfig::parse_str(bad).is_err(),
+                "expected invalid custom_rules config to fail: {bad}"
+            );
+        }
     }
 }
