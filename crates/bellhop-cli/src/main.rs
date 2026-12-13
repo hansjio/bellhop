@@ -999,6 +999,17 @@ fn cmd_doctor(
             anstream::println!("    - [{}] {} (hint: {})", w.id, w.message, w.hint);
         }
     }
+    if let Some(cs) = &rep.codex_windows_sandbox {
+        if cs.initialized {
+            anstream::println!("  codex windows sandbox: OK ({})", cs.codex_home.display());
+        } else {
+            anstream::println!(
+                "  [WARN] codex windows sandbox: {} ({})",
+                cs.detail,
+                cs.codex_home.display()
+            );
+        }
+    }
     if let Some(st) = &rep.selftest {
         anstream::println!("\nSelftest ({}):", if st.passed { "PASS" } else { "FAIL" });
         for c in &st.checks {

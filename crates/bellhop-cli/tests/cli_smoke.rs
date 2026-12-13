@@ -632,3 +632,59 @@ fn cli_verify_rules_only_zero_config_plain_json_and_ci_summary() {
     let blocked_out = String::from_utf8_lossy(&blocked.stdout);
     assert!(blocked_out.contains("test_forced_exit_zero"), "got: {blocked_out}");
 }
+
+#[test]
+fn cli_doctor_reports_codex_windows_sandbox_status() {
+    let dir = TempDir::new().unwrap();
+    let cfg_path = dir.path().join("config.toml");
+    let codex_home = dir.path().join("persistent-codex-home");
+    std::fs::write(
+        &cfg_path,
+        r#"schema_version = 1
+
+[providers.codex]
+kind = "codex"
+auth_route = "subscription"
+billing_mode = "included_only"
+enabled = true
+"#,
+    )
+    .unwrap();
+
+    let first = Command::new(bellhop_bin())
+        .args(["doctor", "--json"])
+        .arg(dir.path())
+        .env("BELLHOP_CONFIG_PATH", &cfg_path)
+        .env("BELLHOP_CODEX_HOME", &codex_home)
+        .output()
+        .unwrap();
+    assert!(first.status.success(), "doctor --json failed: {:?}", first);
+    let parsed1: serde_json::Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(parsed1["healthy"], true);
+
+    #[cfg(windows)]
+    {
+        assert_eq!(parsed1["codex_windows_sandbox"]["initialized"], false);
+
+        let marker = codex_home.join(".sandbox").join("setup_marker.json");
+        std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        std::fs::write(&marker, r#"{"version":5}"#).unwrap();
+
+        let second = Command::new(bellhop_bin())
+            .args(["doctor", "--json"])
+            .arg(dir.path())
+            .env("BELLHOP_CONFIG_PATH", &cfg_path)
+            .env("BELLHOP_CODEX_HOME", &codex_home)
+            .output()
+            .unwrap();
+        assert!(second.status.success(), "doctor --json failed: {:?}", second);
+        let parsed2: serde_json::Value = serde_json::from_slice(&second.stdout).unwrap();
+        assert_eq!(parsed2["healthy"], true);
+        assert_eq!(parsed2["codex_windows_sandbox"]["initialized"], true);
+    }
+
+    #[cfg(not(windows))]
+    {
+        assert!(parsed1["codex_windows_sandbox"].is_null());
+    }
+}

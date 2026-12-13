@@ -53,6 +53,29 @@ pub struct SelftestReport {
     pub checks: Vec<SelftestCheck>,
 }
 
+/// Advisory Windows Codex sandbox setup status for `bellhop-ai doctor`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CodexWindowsSandboxStatus {
+    pub codex_home: PathBuf,
+    pub initialized: bool,
+    pub detail: String,
+}
+
+/// Inspect whether Codex's Windows elevated sandbox marker is initialized in `codex_home`.
+pub fn codex_windows_sandbox_status_for_home(codex_home: &Path) -> CodexWindowsSandboxStatus {
+    let initialized = crate::providers::codex_home::codex_windows_sandbox_is_initialized(codex_home);
+    let detail = if initialized {
+        "Initialized (no UAC prompt expected on delegated Codex runs).".to_string()
+    } else {
+        "Not initialized yet — administrator approval (UAC) is needed once on the first delegated Codex run.".to_string()
+    };
+    CodexWindowsSandboxStatus {
+        codex_home: codex_home.to_path_buf(),
+        initialized,
+        detail,
+    }
+}
+
 /// Full repository & environment health report from [`run_doctor`].
 #[derive(Debug, Clone, Serialize)]
 pub struct DoctorReport {
@@ -67,6 +90,8 @@ pub struct DoctorReport {
     pub test_command: String,
     pub test_command_trusted: Option<bool>,
     pub waste_warnings: Vec<WasteWarning>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_windows_sandbox: Option<CodexWindowsSandboxStatus>,
     pub selftest: Option<SelftestReport>,
 }
 
@@ -129,6 +154,23 @@ pub fn run_doctor(
         None,
     );
 
+    #[cfg(windows)]
+    let codex_windows_sandbox = global_cfg.as_ref().and_then(|cfg| {
+        let has_codex = cfg
+            .providers
+            .values()
+            .any(|p| p.enabled && p.kind == crate::global_config::ProviderKind::Codex);
+        if has_codex {
+            crate::providers::codex_home::default_persistent_codex_home()
+                .ok()
+                .map(|home| codex_windows_sandbox_status_for_home(&home))
+        } else {
+            None
+        }
+    });
+    #[cfg(not(windows))]
+    let codex_windows_sandbox = None;
+
     let has_hard_unicode = unicode_findings.iter().any(|u| u.category.is_hard_block());
     let selftest_ok = selftest.as_ref().is_none_or(|s| s.passed);
     let healthy = git_version.is_some()
@@ -148,6 +190,7 @@ pub fn run_doctor(
         test_command,
         test_command_trusted,
         waste_warnings,
+        codex_windows_sandbox,
         selftest,
     })
 }
@@ -347,5 +390,21 @@ mod tests {
         let rep = run_doctor(Some(dir.path()), true, None).unwrap();
         assert!(rep.git_version.is_some());
         assert!(rep.selftest.unwrap().passed);
+    }
+
+    #[test]
+    fn codex_windows_sandbox_status_detects_missing_and_present_marker() {
+        let dir = TempDir::new().unwrap();
+        let codex_home = dir.path().join("codex-home");
+        let missing = codex_windows_sandbox_status_for_home(&codex_home);
+        assert!(!missing.initialized);
+        assert!(missing.detail.contains("administrator approval (UAC)"));
+
+        let marker = codex_home.join(".sandbox").join("setup_marker.json");
+        std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        std::fs::write(&marker, r#"{"version":5}"#).unwrap();
+        let ready = codex_windows_sandbox_status_for_home(&codex_home);
+        assert!(ready.initialized);
+        assert!(ready.detail.contains("Initialized"));
     }
 }
