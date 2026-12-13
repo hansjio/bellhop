@@ -296,14 +296,21 @@ impl WorktreeManager {
             }
         }
 
-        let entries = wt_git.status_porcelain_v2_z()?;
-        let stageable: Vec<String> = entries
-            .into_iter()
-            .map(|e| e.path)
-            .filter(|p| !is_wip_excluded_path(p))
-            .collect();
+        let unstaged = wt_git.run_checked(&["diff", "--name-only"])?;
+        let untracked = wt_git.run_checked(&["ls-files", "--others", "--exclude-standard"])?;
+        let mut stageable = Vec::new();
+        for line in unstaged
+            .lines()
+            .chain(untracked.lines())
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+        {
+            if !is_wip_excluded_path(line) && !stageable.iter().any(|s| s == line) {
+                stageable.push(line.to_string());
+            }
+        }
         if !stageable.is_empty() {
-            let mut add_args = vec!["add", "--"];
+            let mut add_args = vec!["add", "-A", "--"];
             let refs: Vec<&str> = stageable.iter().map(String::as_str).collect();
             add_args.extend(refs);
             wt_git.run_checked(&add_args)?;
@@ -715,5 +722,10 @@ mod tests {
         assert!(!committed_files.contains(".env.local"));
         assert!(!committed_files.contains("prod.env"));
         assert!(!committed_files.contains(".env/token.txt"));
+
+        // 4. Staged deletions (git rm) checkpoint cleanly without pathspec errors.
+        wt_git.run_checked(&["rm", "lib.txt"]).unwrap();
+        let del_sha = mgr.commit_wip("T03", "staged deletion checkpoint").unwrap();
+        assert!(del_sha.is_some());
     }
 }

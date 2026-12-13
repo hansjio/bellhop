@@ -222,6 +222,15 @@ pub fn pick_cross_family_reviewer_by_family<'a>(
     cfg: &'a GlobalConfig,
     builder_family: Option<&str>,
 ) -> Result<(&'a str, &'a ProviderEntry, bool)> {
+    let excluded: Vec<&str> = builder_family.into_iter().collect();
+    pick_cross_family_reviewer_excluding(cfg, &excluded)
+}
+
+/// Select a reviewer preferring a canonical model family not present in `excluded_families`.
+pub fn pick_cross_family_reviewer_excluding<'a>(
+    cfg: &'a GlobalConfig,
+    excluded_families: &[&str],
+) -> Result<(&'a str, &'a ProviderEntry, bool)> {
     let candidates = cfg.providers_for_role(RoleKind::BlindReviewer);
     if candidates.is_empty() {
         return Err(BellhopError::Config(
@@ -230,17 +239,18 @@ pub fn pick_cross_family_reviewer_by_family<'a>(
         ));
     }
 
-    if let Some(b_fam) = builder_family
-        && let Some((name, entry)) = candidates
-            .iter()
-            .find(|(_, p)| canonical_model_family(p.kind, &p.model) != b_fam)
+    if !excluded_families.is_empty()
+        && let Some((name, entry)) = candidates.iter().find(|(_, p)| {
+            let fam = canonical_model_family(p.kind, &p.model);
+            !excluded_families.contains(&fam)
+        })
     {
         return Ok((*name, *entry, true));
     }
 
     let (name, entry) = candidates[0];
     let rev_fam = canonical_model_family(entry.kind, &entry.model);
-    let cross_family = builder_family.is_none_or(|b| b != rev_fam);
+    let cross_family = !excluded_families.contains(&rev_fam);
     Ok((name, entry, cross_family))
 }
 
@@ -276,8 +286,30 @@ pub fn run_blind_review_for_family(
     verify_opts: &VerifyOptions,
     timeout_secs: u64,
 ) -> Result<BlindReviewResult> {
+    let excluded: Vec<&str> = builder_family.into_iter().collect();
+    run_blind_review_for_families(
+        repo_path,
+        cfg,
+        base_ref,
+        &excluded,
+        spec_override,
+        verify_opts,
+        timeout_secs,
+    )
+}
+
+/// Execute blind cross-family review excluding all canonical model families in `excluded_families`.
+pub fn run_blind_review_for_families(
+    repo_path: &Path,
+    cfg: &GlobalConfig,
+    base_ref: &str,
+    excluded_families: &[&str],
+    spec_override: Option<&str>,
+    verify_opts: &VerifyOptions,
+    timeout_secs: u64,
+) -> Result<BlindReviewResult> {
     let (reviewer_name, reviewer_entry, cross_family_verified) =
-        pick_cross_family_reviewer_by_family(cfg, builder_family)?;
+        pick_cross_family_reviewer_excluding(cfg, excluded_families)?;
     let bundle = build_blind_review_bundle(repo_path, base_ref, spec_override, verify_opts)?;
 
     let req = ProviderRequest {
@@ -524,5 +556,47 @@ diff --git a/app.py b/app.py
             parse_blind_verdict(0, "VERDICT: FLAG_SPEC_CONTRADICTION"),
             BlindVerdict::FlagSpecContradiction
         );
+    }
+
+    #[test]
+    fn pick_cross_family_reviewer_excluding_skips_all_contributing_families() {
+        use crate::global_config::{AuthRoute, BillingMode, OveragePolicy};
+        let mut cfg = GlobalConfig::default();
+        for (name, kind, model) in [
+            ("codex", ProviderKind::Codex, "gpt-6-astra"),
+            ("agy", ProviderKind::Agy, "gemini-4-neon"),
+            ("claude", ProviderKind::Claude, "sonnet"),
+        ] {
+            cfg.providers.insert(
+                name.into(),
+                ProviderEntry {
+                    kind,
+                    command: name.into(),
+                    model: model.into(),
+                    effort: String::new(),
+                    auth_route: AuthRoute::Subscription,
+                    billing_mode: BillingMode::IncludedOnly,
+                    overage_policy: OveragePolicy::ForbidOverage,
+                    quota_remaining: "unknown".into(),
+                    base_url: String::new(),
+                    api_key_env: String::new(),
+                    scopes: vec![WorkerScope::ReadOnly],
+                    extra_args: Vec::new(),
+                    enabled: true,
+                    allow_repo_selection: None,
+                },
+            );
+        }
+        cfg.roles.blind_reviewer = vec!["codex".into(), "agy".into(), "claude".into()];
+
+        let (name, _, cross) =
+            pick_cross_family_reviewer_excluding(&cfg, &["openai", "google"]).unwrap();
+        assert_eq!(name, "claude");
+        assert!(cross);
+
+        let (fallback_name, _, fallback_cross) =
+            pick_cross_family_reviewer_excluding(&cfg, &["openai", "google", "anthropic"]).unwrap();
+        assert_eq!(fallback_name, "codex");
+        assert!(!fallback_cross);
     }
 }
