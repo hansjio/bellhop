@@ -697,22 +697,27 @@ fn verify_repo_inner(
         )?;
     }
     if !cfg.custom_rules.is_empty() {
-        let mut custom_diff = if let Some(base) = &base_sha {
+        let has_added_lines = cfg
+            .custom_rules
+            .iter()
+            .any(|r| r.match_scope == crate::config::CustomRuleMatchScope::AddedLines);
+        let custom_diff = if !has_added_lines {
+            String::new()
+        } else if opts.allow_dirty {
+            if let Some(base) = &base_sha {
+                git.run_checked(&["diff", "-U0", "--no-renames", base])?
+            } else if head_sha != "UNBORN" {
+                git.run_checked(&["diff", "-U0", "--no-renames", "HEAD"])?
+            } else {
+                git.run_checked(&["diff", "--cached", "-U0", "--no-renames"])?
+            }
+        } else if let Some(base) = &base_sha {
             git.run_checked(&["diff", "-U0", "--no-renames", &format!("{base}..{head_sha}")])?
         } else if head_sha != "UNBORN" {
             git.run_checked(&["show", "--format=", "-U0", "--no-renames", &head_sha])?
         } else {
             String::new()
         };
-        if opts.allow_dirty {
-            let dirty_diff = git.run_checked(&["diff", "-U0", "--no-renames"])?;
-            if !dirty_diff.is_empty() {
-                if !custom_diff.is_empty() && !custom_diff.ends_with('\n') {
-                    custom_diff.push('\n');
-                }
-                custom_diff.push_str(&dirty_diff);
-            }
-        }
         custom_rules::evaluate_custom_rules_on_diff(
             &cfg.custom_rules,
             &changed_files,
@@ -1070,17 +1075,20 @@ fn resolve_base_ref(git: &GitRunner, repo_root: &Path, opts: &VerifyOptions) -> 
     {
         return Ok(Some(b.trim().to_string()));
     }
-    if opts.ci_mode
-        && let Ok(gh_base) = std::env::var("GITHUB_BASE_REF")
-        && !gh_base.trim().is_empty()
-    {
-        let origin_ref = format!("origin/{}", gh_base.trim());
-        if git.resolve_ref(&origin_ref).is_ok() {
-            return Ok(Some(origin_ref));
+    if opts.ci_mode {
+        if let Ok(gh_base) = std::env::var("GITHUB_BASE_REF")
+            && !gh_base.trim().is_empty()
+        {
+            let origin_ref = format!("origin/{}", gh_base.trim());
+            if git.resolve_ref(&origin_ref).is_ok() {
+                return Ok(Some(origin_ref));
+            }
+            if git.resolve_ref(gh_base.trim()).is_ok() {
+                return Ok(Some(gh_base.trim().to_string()));
+            }
         }
-        if git.resolve_ref(gh_base.trim()).is_ok() {
-            return Ok(Some(gh_base.trim().to_string()));
-        }
+        // Never fall back to untrusted worktree `.bellhop/active-spec.json` in `--ci` mode.
+        return Ok(None);
     }
     let active_spec = repo_root.join(".bellhop").join("active-spec.json");
     if active_spec.is_file()

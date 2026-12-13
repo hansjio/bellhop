@@ -97,12 +97,41 @@ fn parse_unified_diff<'a>(unified_diff: &'a str) -> ParsedDiff<'a> {
     let mut added_lines = Vec::new();
     let mut current_file: Option<String> = None;
     let mut next_new_line: usize = 0;
-    let mut in_hunk = false;
+    let mut remaining_old: usize = 0;
+    let mut remaining_new: usize = 0;
 
     for raw_line in unified_diff.lines() {
         let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if remaining_old > 0 || remaining_new > 0 {
+            if let Some(added) = line.strip_prefix('+') {
+                if let Some(ref file) = current_file {
+                    added_lines.push(ParsedAddedLine {
+                        file: file.clone(),
+                        line: next_new_line.max(1),
+                        text: added,
+                    });
+                }
+                next_new_line = next_new_line.saturating_add(1);
+                remaining_new = remaining_new.saturating_sub(1);
+            } else if line.starts_with('-') {
+                remaining_old = remaining_old.saturating_sub(1);
+            } else if line.starts_with(' ') {
+                next_new_line = next_new_line.saturating_add(1);
+                remaining_old = remaining_old.saturating_sub(1);
+                remaining_new = remaining_new.saturating_sub(1);
+            } else if line.starts_with("\\ No newline at end of file") {
+                continue;
+            } else {
+                // Unexpected non-hunk line; reset hunk counters and fall through to header parsing.
+                remaining_old = 0;
+                remaining_new = 0;
+            }
+            if remaining_old > 0 || remaining_new > 0 || line.starts_with(['+', '-', ' ']) {
+                continue;
+            }
+        }
+
         if let Some(rest) = line.strip_prefix("diff --git ") {
-            in_hunk = false;
             current_file = None;
             if let Some((a_part, b_part)) = rest.rsplit_once(" b/") {
                 let b_norm = b_part.trim().replace('\\', "/");
@@ -140,38 +169,37 @@ fn parse_unified_diff<'a>(unified_diff: &'a str) -> ParsedDiff<'a> {
             }
             continue;
         }
-        if line.starts_with("@@ ") {
-            in_hunk = true;
-            next_new_line = parse_hunk_new_start(line).unwrap_or(1);
-            continue;
-        }
-        if !in_hunk {
-            continue;
-        }
-        if let Some(added) = line.strip_prefix('+') {
-            if let Some(ref file) = current_file {
-                added_lines.push(ParsedAddedLine {
-                    file: file.clone(),
-                    line: next_new_line.max(1),
-                    text: added,
-                });
-            }
-            next_new_line = next_new_line.saturating_add(1);
-        } else if line.starts_with(' ') {
-            next_new_line = next_new_line.saturating_add(1);
+        if line.starts_with("@@ ")
+            && let Some((old_count, new_start, new_count)) = parse_hunk_header(line)
+        {
+            remaining_old = old_count;
+            next_new_line = new_start;
+            remaining_new = new_count;
         }
     }
 
     ParsedDiff { paths, added_lines }
 }
 
-fn parse_hunk_new_start(header: &str) -> Option<usize> {
-    let plus_pos = header.find('+')?;
-    let after_plus = &header[plus_pos + 1..];
-    let num_end = after_plus
-        .find(|c: char| !c.is_ascii_digit())
+fn parse_hunk_header(header: &str) -> Option<(usize, usize, usize)> {
+    let after_at = header.strip_prefix("@@ -")?;
+    let space_pos = after_at.find(' ')?;
+    let old_part = &after_at[..space_pos];
+    let old_count = match old_part.split_once(',') {
+        Some((_, cnt)) => cnt.parse::<usize>().ok()?,
+        None => 1,
+    };
+
+    let after_plus = after_at[space_pos + 1..].strip_prefix('+')?;
+    let end_pos = after_plus
+        .find(|c: char| !c.is_ascii_digit() && c != ',')
         .unwrap_or(after_plus.len());
-    after_plus[..num_end].parse::<usize>().ok()
+    let new_part = &after_plus[..end_pos];
+    let (new_start, new_count) = match new_part.split_once(',') {
+        Some((start, cnt)) => (start.parse::<usize>().ok()?, cnt.parse::<usize>().ok()?),
+        None => (new_part.parse::<usize>().ok()?, 1),
+    };
+    Some((old_count, new_start, new_count))
 }
 
 /// Evaluate declarative `[[custom_rules]]` against normalized `changed_files` and `-U0` `unified_diff`.
@@ -202,7 +230,14 @@ pub(super) fn evaluate_custom_rules_on_diff(
         .map(CompiledCustomRule::compile)
         .collect::<Result<Vec<_>>>()?;
 
-    let parsed = parse_unified_diff(unified_diff);
+    let parsed = if has_added_lines_rule {
+        parse_unified_diff(unified_diff)
+    } else {
+        ParsedDiff {
+            paths: BTreeSet::new(),
+            added_lines: Vec::new(),
+        }
+    };
     let mut all_paths: BTreeSet<String> = parsed.paths;
     for f in changed_files {
         let norm = f.replace('\\', "/");
@@ -401,5 +436,33 @@ deleted file mode 100644
         let err = evaluate_custom_rules_on_diff(&[r], &[], &huge, &cfg, &mut hard, &mut adv)
             .unwrap_err();
         assert!(err.to_string().contains("exceeds custom-rule evaluation limit"));
+    }
+
+    #[test]
+    fn added_line_starting_with_double_plus_is_not_misparsed_as_header() {
+        let r = rule(
+            "custom.ban_marker",
+            CustomRuleSeverity::HardBlock,
+            CustomRuleMatchScope::AddedLines,
+            "BANNED",
+        );
+        let diff = "\
+diff --git a/src/doc.md b/src/doc.md
+index 1111111..2222222 100644
+--- a/src/doc.md
++++ b/src/doc.md
+@@ -4,0 +5,2 @@
++++ BANNED
++normal BANNED
+";
+        let cfg = ProjectConfig::default();
+        let mut hard = Vec::new();
+        let mut adv = Vec::new();
+        evaluate_custom_rules_on_diff(&[r], &["src/doc.md".into()], diff, &cfg, &mut hard, &mut adv)
+            .unwrap();
+        assert_eq!(hard.len(), 2);
+        assert_eq!(hard[0].file.as_deref(), Some("src/doc.md"));
+        assert_eq!(hard[0].line, Some(5));
+        assert_eq!(hard[1].line, Some(6));
     }
 }

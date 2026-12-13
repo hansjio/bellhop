@@ -987,4 +987,18 @@ remediation = "Use ? or expect with context."
     assert_eq!(parsed["rule"]["source"], "custom");
     assert_eq!(parsed["rule"]["tier"], "tier1_hard_block");
     assert_eq!(parsed["rule"]["remediation"], "Use ? or expect with context.");
+
+    // Malformed .bellhop.toml must not break explaining built-in rules.
+    let broken = TempDir::new().unwrap();
+    std::fs::write(broken.path().join(".bellhop.toml"), "not valid toml [[[").unwrap();
+    let builtin_with_broken = Command::new(bellhop_bin())
+        .args(["explain", "test_forced_exit_zero", "--repo"])
+        .arg(broken.path())
+        .output()
+        .unwrap();
+    assert!(
+        builtin_with_broken.status.success(),
+        "builtin explain should ignore malformed .bellhop.toml: {:?}",
+        builtin_with_broken
+    );
 }

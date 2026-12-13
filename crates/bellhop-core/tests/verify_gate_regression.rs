@@ -1046,12 +1046,37 @@ remediation = "Propagate errors with `?` instead."
     .unwrap();
     repo.commit_all("pr tries to delete custom_rules");
 
-    // 1. `--ci` without base_ref must fail closed (never fall back to worktree).
-    let mut no_base_ci = repo.default_opts();
+    // 1. `--ci` without base_ref must fail closed (never fall back to worktree active-spec.json),
+    // even when GITHUB_BASE_REF=main is set in PR CI on a non-main branch.
+    let no_base_repo = TestRepo::new("");
+    assert!(
+        std::process::Command::new("git")
+            .args(["branch", "-m", "work"])
+            .current_dir(no_base_repo.root())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let head_sha = String::from_utf8(
+        std::process::Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(no_base_repo.root())
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    std::fs::create_dir_all(no_base_repo.root().join(".bellhop")).unwrap();
+    std::fs::write(
+        no_base_repo.root().join(".bellhop/active-spec.json"),
+        format!("{{\"base_sha\":\"{}\"}}", head_sha.trim()),
+    )
+    .unwrap();
+    let mut no_base_ci = no_base_repo.default_opts();
     no_base_ci.ci_mode = true;
     no_base_ci.base_ref = None;
     no_base_ci.rules_only = true;
-    let err = verify_repo(repo.root(), &no_base_ci).unwrap_err();
+    let err = verify_repo(no_base_repo.root(), &no_base_ci).unwrap_err();
     assert!(err.to_string().contains("trusted base ref"), "got: {err}");
 
     // 2. `--ci --base <base>` enforces base branch custom_rules and writes SARIF.
@@ -1167,5 +1192,29 @@ remediation = "Resolve TODO_BLOCKED before committing."
             .any(|b| b.rule_id == "custom.no_todo" && b.line == Some(2)),
         "hard_blocks={:?}",
         rep.hard_blocks
+    );
+
+    // `--allow-dirty --base HEAD` must also catch staged-only additions (once working-tree config is restored).
+    assert!(
+        std::process::Command::new("git")
+            .args(["checkout", "--", ".bellhop.toml"])
+            .current_dir(repo.root())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut dirty_opts = repo.default_opts();
+    dirty_opts.rules_only = true;
+    dirty_opts.allow_dirty = true;
+    dirty_opts.base_ref = Some("HEAD".to_string());
+    let dirty_rep = verify_repo(repo.root(), &dirty_opts).unwrap();
+    assert_eq!(dirty_rep.status, VerifyStatus::Blocked);
+    assert!(
+        dirty_rep
+            .hard_blocks
+            .iter()
+            .any(|b| b.rule_id == "custom.no_todo" && b.line == Some(2)),
+        "dirty hard_blocks={:?}",
+        dirty_rep.hard_blocks
     );
 }

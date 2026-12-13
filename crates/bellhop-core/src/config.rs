@@ -312,6 +312,7 @@ impl ProjectConfig {
             let local_text = std::fs::read_to_string(&local_path)?;
             let local = Self::parse_str(&local_text)?;
             overlay_local_config(&mut loaded.config, &local.config, &local_text);
+            validate_custom_rules(&loaded.config.custom_rules)?;
             loaded.warnings.extend(local.warnings);
         }
 
@@ -377,6 +378,10 @@ pub const MAX_CUSTOM_RULE_TOTAL_PATTERN_BYTES: usize = 65_536;
 pub const MAX_CUSTOM_RULE_REGEX_SIZE_BYTES: usize = 1 << 20;
 /// Maximum character length for custom rule `message` and `remediation`.
 pub const MAX_CUSTOM_RULE_TEXT_CHARS: usize = 512;
+/// Maximum combined `include` + `exclude` globs per custom rule.
+pub const MAX_CUSTOM_RULE_GLOBS: usize = 32;
+/// Maximum byte length per `include`/`exclude` glob string.
+pub const MAX_CUSTOM_RULE_GLOB_BYTES: usize = 256;
 
 fn is_valid_custom_rule_id(id: &str) -> bool {
     let Some(suffix) = id.strip_prefix("custom.") else {
@@ -447,7 +452,19 @@ fn validate_custom_rules(rules: &[CustomRuleConfig]) -> Result<()> {
                 ))
             })?;
 
+        if rule.include.len().saturating_add(rule.exclude.len()) > MAX_CUSTOM_RULE_GLOBS {
+            return Err(BellhopError::Config(format!(
+                "Custom rule '{}' exceeds {MAX_CUSTOM_RULE_GLOBS} include/exclude globs.",
+                rule.rule_id
+            )));
+        }
         for glob_str in rule.include.iter().chain(rule.exclude.iter()) {
+            if glob_str.len() > MAX_CUSTOM_RULE_GLOB_BYTES {
+                return Err(BellhopError::Config(format!(
+                    "Glob in custom rule '{}' exceeds {MAX_CUSTOM_RULE_GLOB_BYTES} bytes.",
+                    rule.rule_id
+                )));
+            }
             globset::Glob::new(glob_str).map_err(|e| {
                 BellhopError::Config(format!(
                     "Invalid glob '{glob_str}' in custom rule '{}': {e}",

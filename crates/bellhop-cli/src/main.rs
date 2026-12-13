@@ -914,6 +914,45 @@ fn cmd_explain(
     base: Option<&str>,
 ) -> Result<ExitCode> {
     use bellhop_core::config::CustomRuleSeverity;
+
+    if !list
+        && let Some(ref id) = rule_id
+        && let Some(spec) = lookup_rule(id)
+    {
+        if json {
+            let payload = serde_json::json!({
+                "schema_version": 1,
+                "rule": spec,
+            });
+            println!("{}", serde_json::to_string_pretty(&payload).unwrap());
+            return Ok(ExitCode::SUCCESS);
+        }
+
+        let tier_label = match spec.tier {
+            RuleTier::Tier1HardBlock => "Tier-1 Hard Block (exit code 2; cannot be muted)",
+            RuleTier::Tier2Advisory => "Tier-2 Advisory (exit code 0; mutable via muted_advisories)",
+        };
+        let severity_label = match spec.severity {
+            bellhop_core::verify::RuleSeverity::Error => "error",
+            bellhop_core::verify::RuleSeverity::Warning => "warning",
+        };
+        anstream::println!("Rule: {}", spec.id);
+        anstream::println!("Tier: {tier_label}");
+        anstream::println!("Severity: {severity_label}");
+        anstream::println!(
+            "Runs in --rules-only: {}",
+            if spec.triggers_in_rules_only {
+                "yes"
+            } else {
+                "no (requires test execution)"
+            }
+        );
+        anstream::println!("Summary: {}", spec.summary);
+        anstream::println!("Why: {}", spec.why);
+        anstream::println!("Remediation: {}", spec.remediation);
+        return Ok(ExitCode::SUCCESS);
+    }
+
     let custom_rules = load_custom_rules_for_explain(repo, base)?;
 
     if list || rule_id.is_none() {
