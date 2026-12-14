@@ -701,12 +701,15 @@ fn verify_repo_inner(
         )?;
     }
     if !cfg.custom_rules.is_empty() {
+        let skip_head_show =
+            base_sha.is_none() && is_shallow_boundary_commit(&git, &head_sha)?;
         let custom_paths = collect_custom_rule_paths(
             &git,
             base_sha.as_deref(),
             &head_sha,
             &dirty_files,
             opts.allow_dirty,
+            skip_head_show,
         )?;
         let has_added_lines = cfg
             .custom_rules
@@ -716,7 +719,7 @@ fn verify_repo_inner(
         if has_added_lines {
             let committed_diff = if let Some(base) = &base_sha {
                 git.run_checked(&["diff", "-U0", "--no-renames", &format!("{base}..{head_sha}")])?
-            } else if head_sha != "UNBORN" && !is_shallow_boundary_commit(&git, &head_sha) {
+            } else if head_sha != "UNBORN" && !skip_head_show {
                 git.run_checked(&["show", "--format=", "-U0", "--no-renames", &head_sha])?
             } else {
                 String::new()
@@ -1114,22 +1117,28 @@ fn collect_nul_paths(git: &GitRunner, args: &[&str], out: &mut BTreeSet<String>)
     Ok(())
 }
 
-fn is_shallow_boundary_commit(git: &GitRunner, head_sha: &str) -> bool {
+fn is_shallow_boundary_commit(git: &GitRunner, head_sha: &str) -> Result<bool> {
     if head_sha == "UNBORN" {
-        return false;
+        return Ok(false);
     }
-    let is_shallow = git
-        .run_raw(&["rev-parse", "--is-shallow-repository"])
-        .is_ok_and(|out| {
-            out.status_code == 0 && String::from_utf8_lossy(&out.stdout).trim() == "true"
-        });
-    if !is_shallow {
-        return false;
+    let raw = git.run_checked(&["rev-parse", "--git-path", "shallow"])?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(false);
     }
-    let has_parent = git
-        .run_raw(&["rev-parse", "--verify", "--quiet", &format!("{head_sha}^")])
-        .is_ok_and(|out| out.status_code == 0);
-    !has_parent
+    let path = std::path::PathBuf::from(trimmed);
+    let shallow_path = if path.is_absolute() {
+        path
+    } else {
+        git.repo_root().join(path)
+    };
+    if !shallow_path.is_file() {
+        return Ok(false);
+    }
+    let contents = std::fs::read_to_string(&shallow_path)?;
+    Ok(contents
+        .lines()
+        .any(|line| line.trim().eq_ignore_ascii_case(head_sha)))
 }
 
 fn collect_custom_rule_paths(
@@ -1138,12 +1147,13 @@ fn collect_custom_rule_paths(
     head_sha: &str,
     dirty_files: &[String],
     allow_dirty: bool,
+    skip_head_show: bool,
 ) -> Result<Vec<String>> {
     let mut paths = BTreeSet::new();
     if let Some(base) = base_sha {
         let range = format!("{base}..{head_sha}");
         collect_nul_paths(git, &["diff", "--name-only", "-z", "--no-renames", &range], &mut paths)?;
-    } else if head_sha != "UNBORN" && !is_shallow_boundary_commit(git, head_sha) {
+    } else if head_sha != "UNBORN" && !skip_head_show {
         collect_nul_paths(
             git,
             &["show", "--format=", "--name-only", "-z", "--no-renames", head_sha],

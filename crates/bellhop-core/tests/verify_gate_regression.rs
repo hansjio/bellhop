@@ -1355,6 +1355,21 @@ fn sarif_output_written_without_ci_for_rules_only_and_staged() {
             .any(|r| r["ruleId"] == "js_test_only_focused"),
         "sarif2={sarif2}"
     );
+
+    // 3. Human-TTY `--unverified --sarif` writes SARIF, preserves audit, and exits 0.
+    let sarif_unverified = repo.root().join(".bellhop/out/unverified.sarif");
+    let mut unverified_opts = repo.default_opts();
+    unverified_opts.allow_dirty = true;
+    unverified_opts.is_human_tty = true;
+    unverified_opts.unverified_reason = Some("manual dogfood override".to_string());
+    unverified_opts.sarif_out = Some(sarif_unverified.clone());
+    let rep3 = verify_repo(repo.root(), &unverified_opts).unwrap();
+    assert_eq!(rep3.status, VerifyStatus::Unverified);
+    assert_eq!(rep3.exit_code, 0);
+    assert!(repo.root().join(".bellhop/unverified-audit.jsonl").is_file());
+    let sarif3: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&sarif_unverified).unwrap()).unwrap();
+    assert_eq!(sarif3["version"], "2.1.0");
 }
 
 #[test]
@@ -1432,5 +1447,122 @@ remediation = "Avoid touching existing.js."
             .any(|a| a.rule_id == "custom.no_debug_print" || a.rule_id == "custom.existing_path"),
         "shallow root commit should not trigger custom_rules on unmodified files: {:?}",
         rep.advisories
+    );
+
+    // Dirty matching edit in shallow repo MUST still trigger custom_rules (while existing.js stays unflagged).
+    std::fs::write(
+        shallow_root.join("src/new_edit.js"),
+        "console.log('new_dirty');\n",
+    )
+    .unwrap();
+    let dirty_rep = verify_repo(&shallow_root, &opts).unwrap();
+    assert!(
+        dirty_rep
+            .advisories
+            .iter()
+            .any(|a| a.rule_id == "custom.no_debug_print" && a.file.as_deref() == Some("src/new_edit.js")),
+        "dirty edit in shallow repo should still fire custom_rules: {:?}",
+        dirty_rep.advisories
+    );
+    assert!(
+        !dirty_rep
+            .advisories
+            .iter()
+            .any(|a| a.file.as_deref() == Some("src/existing.js")),
+        "unmodified shallow root file must still be skipped: {:?}",
+        dirty_rep.advisories
+    );
+
+    // Genuine orphan root commit inside a shallow repo MUST NOT be skipped.
+    assert!(
+        std::process::Command::new("git")
+            .args(["checkout", "--orphan", "orphan-root"])
+            .current_dir(&shallow_root)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        std::process::Command::new("git")
+            .args(["rm", "-rf", "--quiet", "."])
+            .current_dir(&shallow_root)
+            .status()
+            .unwrap()
+            .success()
+    );
+    std::fs::create_dir_all(shallow_root.join("src")).unwrap();
+    std::fs::write(
+        shallow_root.join("src/existing.js"),
+        "console.log('orphan');\n",
+    )
+    .unwrap();
+    std::fs::write(
+        shallow_root.join(".bellhop.toml"),
+        r#"
+schema_version = 1
+
+[[custom_rules]]
+rule_id = "custom.no_debug_print"
+severity = "advisory"
+match_scope = "added_lines"
+include = ["**/*.js"]
+pattern = 'console\.log\('
+message = "Debug print in added lines."
+remediation = "Remove console.log."
+
+[[custom_rules]]
+rule_id = "custom.existing_path"
+severity = "advisory"
+match_scope = "changed_paths"
+pattern = 'existing\.js$'
+message = "existing.js touched."
+remediation = "Avoid touching existing.js."
+"#,
+    )
+    .unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .args(["add", "-A"])
+            .current_dir(&shallow_root)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        std::process::Command::new("git")
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-m",
+                "orphan root",
+            ])
+            .current_dir(&shallow_root)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let orphan_opts = VerifyOptions {
+        rules_only: true,
+        ..Default::default()
+    };
+    let orphan_rep = verify_repo(&shallow_root, &orphan_opts).unwrap();
+    assert!(
+        orphan_rep
+            .advisories
+            .iter()
+            .any(|a| a.rule_id == "custom.no_debug_print"),
+        "genuine orphan root should fire added_lines custom_rules: {:?}",
+        orphan_rep.advisories
+    );
+    assert!(
+        orphan_rep
+            .advisories
+            .iter()
+            .any(|a| a.rule_id == "custom.existing_path"),
+        "genuine orphan root should fire changed_paths custom_rules: {:?}",
+        orphan_rep.advisories
     );
 }
