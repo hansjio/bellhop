@@ -118,15 +118,15 @@ fn env_guarded_test_helper_ranges(scrubbed: &str) -> Vec<Range<usize>> {
     )
     .unwrap();
     let direct_if_re = Regex::new(
-        r"(?s)\bif\s+[^\{\r\n]*\bos\s*\.\s*(?:Getenv|LookupEnv)\s*\([^)]*\)[^\{]*\{\s*(?:return\b|[A-Za-z_][A-Za-z0-9_]*\s*\.\s*Skip(?:f|Now)?\s*\()",
+        r"(?s)\bif\s+[^\{\r\n;]*\bos\s*\.\s*(?:Getenv|LookupEnv)\s*\([^)]*\)[^\{;]*\{\s*(?:return\b|[A-Za-z_][A-Za-z0-9_]*\s*\.\s*Skip(?:f|Now)?\s*\()",
     )
     .unwrap();
     let direct_switch_re = Regex::new(
-        r"(?s)\bswitch\s+[^\{\r\n]*\bos\s*\.\s*(?:Getenv|LookupEnv)\s*\([^)]*\)[^\{]*\{\s*case\b[^:]*:\s*(?:return\b|[A-Za-z_][A-Za-z0-9_]*\s*\.\s*Skip(?:f|Now)?\s*\()",
+        r"(?s)\bswitch\s+[^\{\r\n;]*\bos\s*\.\s*(?:Getenv|LookupEnv)\s*\([^)]*\)[^\{;]*\{\s*case\b[^:]*:\s*(?:return\b|[A-Za-z_][A-Za-z0-9_]*\s*\.\s*Skip(?:f|Now)?\s*\()",
     )
     .unwrap();
     let assign_env_re = Regex::new(
-        r"\b([A-Za-z_][A-Za-z0-9_]*)\s*(?:,\s*[A-Za-z_][A-Za-z0-9_]*\s*)?:?=\s*os\s*\.\s*(?:Getenv|LookupEnv)\s*\(",
+        r"\b([A-Za-z][A-Za-z0-9_]*|_[A-Za-z0-9_]+)\s*(?:,\s*[A-Za-z_][A-Za-z0-9_]*\s*)?:?=\s*os\s*\.\s*(?:Getenv|LookupEnv)\s*\(",
     )
     .unwrap();
 
@@ -399,12 +399,19 @@ mod tests {
                 }
                 os.Exit(0)
             }
+            func TestInitBypass(t *testing.T) {
+                if _ = os.Getenv("X"); testing.Short() {
+                    return
+                }
+                os.Exit(0)
+            }
             "#,
             &mut bad_blocks,
         );
         assert_eq!(
             bad_blocks.iter().map(|b| b.rule_id.as_str()).collect::<Vec<_>>(),
             vec![
+                "go_test_forced_exit_zero",
                 "go_test_forced_exit_zero",
                 "go_test_forced_exit_zero",
                 "go_test_forced_exit_zero",

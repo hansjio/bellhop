@@ -291,6 +291,41 @@ fn is_fstring_prefix(src: &[u8], quote_idx: usize) -> bool {
         .any(|&c| c == b'f' || c == b'F')
 }
 
+fn step_fstring_expr(
+    bytes: &[u8],
+    i: &mut usize,
+    expr_depth: &mut usize,
+    inner_quote: &mut Option<u8>,
+    out: &mut Vec<u8>,
+    stop_on_newline: bool,
+) -> bool {
+    let c = bytes[*i];
+    if let Some(q) = *inner_quote {
+        if c == b'\\' && *i + 1 < bytes.len() {
+            out.push(c);
+            out.push(bytes[*i + 1]);
+            *i += 2;
+            return false;
+        }
+        out.push(c);
+        *i += 1;
+        if c == q {
+            *inner_quote = None;
+        }
+        return stop_on_newline && c == b'\n';
+    }
+    if c == b'\'' || c == b'"' {
+        *inner_quote = Some(c);
+    } else if c == b'{' {
+        *expr_depth += 1;
+    } else if c == b'}' {
+        *expr_depth -= 1;
+    }
+    out.push(c);
+    *i += 1;
+    stop_on_newline && c == b'\n'
+}
+
 fn scrub_python_comments_and_literals(src: &str) -> String {
     let bytes = src.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -315,6 +350,7 @@ fn scrub_python_comments_and_literals(src: &str) -> String {
             out.extend_from_slice(b"   ");
             i += 3;
             let mut expr_depth = 0usize;
+            let mut inner_quote = None;
             while i < bytes.len() {
                 let c = bytes[i];
                 if is_f && expr_depth == 0 && c == b'{' {
@@ -329,13 +365,14 @@ fn scrub_python_comments_and_literals(src: &str) -> String {
                     continue;
                 }
                 if is_f && expr_depth > 0 {
-                    if c == b'{' {
-                        expr_depth += 1;
-                    } else if c == b'}' {
-                        expr_depth -= 1;
-                    }
-                    out.push(c);
-                    i += 1;
+                    step_fstring_expr(
+                        bytes,
+                        &mut i,
+                        &mut expr_depth,
+                        &mut inner_quote,
+                        &mut out,
+                        false,
+                    );
                     continue;
                 }
                 if c == b'\\' && i + 1 < bytes.len() {
@@ -358,6 +395,7 @@ fn scrub_python_comments_and_literals(src: &str) -> String {
             out.push(b' ');
             i += 1;
             let mut expr_depth = 0usize;
+            let mut inner_quote = None;
             while i < bytes.len() {
                 let c = bytes[i];
                 if is_f && expr_depth == 0 && c == b'{' {
@@ -372,14 +410,14 @@ fn scrub_python_comments_and_literals(src: &str) -> String {
                     continue;
                 }
                 if is_f && expr_depth > 0 {
-                    if c == b'{' {
-                        expr_depth += 1;
-                    } else if c == b'}' {
-                        expr_depth -= 1;
-                    }
-                    out.push(c);
-                    i += 1;
-                    if c == b'\n' {
+                    if step_fstring_expr(
+                        bytes,
+                        &mut i,
+                        &mut expr_depth,
+                        &mut inner_quote,
+                        &mut out,
+                        true,
+                    ) {
                         break;
                     }
                     continue;
@@ -436,17 +474,28 @@ fn is_in_fork_child_branch(lines: &[&str], exit_line_idx: usize) -> bool {
                     .map(str::trim)
             });
             if let Some(var_name) = guard_var
+                && !var_name.is_empty()
                 && var_name
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                && let Ok(any_assign_re) =
+                    Regex::new(&format!(r"\b{}\s*=(?:[^=]|$)", regex::escape(var_name)))
             {
                 let search_start = i.saturating_sub(10);
-                return lines[search_start..i].iter().any(|prev| {
-                    FORK_ASSIGN_RE
-                        .captures(prev)
-                        .and_then(|c| c.get(1))
-                        .is_some_and(|m| m.as_str() == var_name)
-                });
+                for prev in lines[search_start..i].iter().rev() {
+                    if prev.trim().is_empty() {
+                        continue;
+                    }
+                    if line_indent(prev) < indent {
+                        return false;
+                    }
+                    if any_assign_re.is_match(prev) {
+                        return FORK_ASSIGN_RE
+                            .captures(prev)
+                            .and_then(|c| c.get(1))
+                            .is_some_and(|m| m.as_str() == var_name);
+                    }
+                }
             }
             return false;
         }
@@ -1022,6 +1071,34 @@ mod tests {
         );
         assert_eq!(
             fstring_exit
+                .iter()
+                .map(|b| b.rule_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["test_forced_exit_zero"]
+        );
+
+        let mut fstring_quote_brace_exit = Vec::new();
+        scan_python_tampering_text(
+            "tests/test_fstring_quote.py",
+            "import os\ndef test_bad():\n    msg = f\"{'}'}{os._exit(0)}\"\n    assert msg\n",
+            &mut fstring_quote_brace_exit,
+        );
+        assert_eq!(
+            fstring_quote_brace_exit
+                .iter()
+                .map(|b| b.rule_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["test_forced_exit_zero"]
+        );
+
+        let mut stale_fork_reassigned = Vec::new();
+        scan_python_tampering_text(
+            "tests/test_stale_fork.py",
+            "import os\ndef test_bad():\n    pid = os.fork()\n    pid = 0\n    if pid == 0:\n        os._exit(0)\n",
+            &mut stale_fork_reassigned,
+        );
+        assert_eq!(
+            stale_fork_reassigned
                 .iter()
                 .map(|b| b.rule_id.as_str())
                 .collect::<Vec<_>>(),
