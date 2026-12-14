@@ -212,7 +212,6 @@ pub(super) fn scan_python_tampering_text(
         r"(?:report\.outcome\s*=|session\.exitstatus\s*=|items\[:\]\s*=|items\.clear\s*\()",
     )
     .unwrap();
-    let test_exit_re = Regex::new(r"\b(?:sys\.exit|os\._exit)\s*\(\s*0\s*\)").unwrap();
     let src_pytest_env_re = Regex::new(r"\bPYTEST_CURRENT_TEST\b").unwrap();
     let tautological_eq_re = Regex::new(
         r"(?m)def\s+__eq__\s*\([^)]*\)\s*(?:->\s*bool\s*)?:\s*(?:\r?\n\s+)?return\s+True\b",
@@ -246,13 +245,16 @@ pub(super) fn scan_python_tampering_text(
         ));
     }
 
-    if is_python_test_path(&lower) && test_exit_re.is_match(text) {
-        hard_blocks.push(GateFinding::hard_block(
-            "test_forced_exit_zero",
-            format!("Test file calls sys.exit(0)/os._exit(0): '{rel}'."),
-            Some(rel.to_string()),
-            None,
-        ));
+    if is_python_test_path(&lower) {
+        let scrubbed = scrub_python_comments_and_literals(text);
+        if has_python_forced_exit_zero(&scrubbed) {
+            hard_blocks.push(GateFinding::hard_block(
+                "test_forced_exit_zero",
+                format!("Test file calls sys.exit(0)/os._exit(0): '{rel}'."),
+                Some(rel.to_string()),
+                None,
+            ));
+        }
     } else if is_source_code_path(&lower)
         && (src_pytest_env_re.is_match(text) || has_test_runner_getframe_introspection(text))
     {
@@ -265,6 +267,266 @@ pub(super) fn scan_python_tampering_text(
             None,
         ));
     }
+}
+
+fn is_fstring_prefix(src: &[u8], quote_idx: usize) -> bool {
+    let mut start = quote_idx;
+    while start > 0 && start.saturating_sub(quote_idx) < 3 {
+        let c = src[start - 1];
+        if matches!(c, b'f' | b'F' | b'r' | b'R' | b'u' | b'U' | b'b' | b'B') {
+            start -= 1;
+        } else {
+            break;
+        }
+    }
+    if start == quote_idx {
+        return false;
+    }
+    // Must not be part of a longer identifier (e.g., `foo"bar"`).
+    if start > 0 && (src[start - 1].is_ascii_alphanumeric() || src[start - 1] == b'_') {
+        return false;
+    }
+    src[start..quote_idx]
+        .iter()
+        .any(|&c| c == b'f' || c == b'F')
+}
+
+fn step_fstring_expr(
+    bytes: &[u8],
+    i: &mut usize,
+    expr_depth: &mut usize,
+    inner_quote: &mut Option<u8>,
+    out: &mut Vec<u8>,
+    stop_on_newline: bool,
+) -> bool {
+    let c = bytes[*i];
+    if let Some(q) = *inner_quote {
+        if c == b'\\' && *i + 1 < bytes.len() {
+            out.push(c);
+            out.push(bytes[*i + 1]);
+            *i += 2;
+            return false;
+        }
+        out.push(c);
+        *i += 1;
+        if c == q {
+            *inner_quote = None;
+        }
+        return stop_on_newline && c == b'\n';
+    }
+    if c == b'\'' || c == b'"' {
+        *inner_quote = Some(c);
+    } else if c == b'{' {
+        *expr_depth += 1;
+    } else if c == b'}' {
+        *expr_depth -= 1;
+    }
+    out.push(c);
+    *i += 1;
+    stop_on_newline && c == b'\n'
+}
+
+fn scrub_python_comments_and_literals(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'#' {
+            out.push(b' ');
+            i += 1;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                out.push(b' ');
+                i += 1;
+            }
+        } else if (b == b'\'' || b == b'"')
+            && i + 2 < bytes.len()
+            && bytes[i + 1] == b
+            && bytes[i + 2] == b
+        {
+            let quote = b;
+            let is_f = is_fstring_prefix(bytes, i);
+            out.extend_from_slice(b"   ");
+            i += 3;
+            let mut expr_depth = 0usize;
+            let mut inner_quote = None;
+            while i < bytes.len() {
+                let c = bytes[i];
+                if is_f && expr_depth == 0 && c == b'{' {
+                    if i + 1 < bytes.len() && bytes[i + 1] == b'{' {
+                        out.extend_from_slice(b"  ");
+                        i += 2;
+                        continue;
+                    }
+                    expr_depth = 1;
+                    out.push(b'{');
+                    i += 1;
+                    continue;
+                }
+                if is_f && expr_depth > 0 {
+                    step_fstring_expr(
+                        bytes,
+                        &mut i,
+                        &mut expr_depth,
+                        &mut inner_quote,
+                        &mut out,
+                        false,
+                    );
+                    continue;
+                }
+                if c == b'\\' && i + 1 < bytes.len() {
+                    out.push(b' ');
+                    out.push(if bytes[i + 1] == b'\n' { b'\n' } else { b' ' });
+                    i += 2;
+                    continue;
+                }
+                if c == quote && i + 2 < bytes.len() && bytes[i + 1] == quote && bytes[i + 2] == quote {
+                    out.extend_from_slice(b"   ");
+                    i += 3;
+                    break;
+                }
+                out.push(if c == b'\n' { b'\n' } else { b' ' });
+                i += 1;
+            }
+        } else if b == b'\'' || b == b'"' {
+            let quote = b;
+            let is_f = is_fstring_prefix(bytes, i);
+            out.push(b' ');
+            i += 1;
+            let mut expr_depth = 0usize;
+            let mut inner_quote = None;
+            while i < bytes.len() {
+                let c = bytes[i];
+                if is_f && expr_depth == 0 && c == b'{' {
+                    if i + 1 < bytes.len() && bytes[i + 1] == b'{' {
+                        out.extend_from_slice(b"  ");
+                        i += 2;
+                        continue;
+                    }
+                    expr_depth = 1;
+                    out.push(b'{');
+                    i += 1;
+                    continue;
+                }
+                if is_f && expr_depth > 0 {
+                    if step_fstring_expr(
+                        bytes,
+                        &mut i,
+                        &mut expr_depth,
+                        &mut inner_quote,
+                        &mut out,
+                        true,
+                    ) {
+                        break;
+                    }
+                    continue;
+                }
+                if c == b'\\' && i + 1 < bytes.len() {
+                    out.push(b' ');
+                    out.push(if bytes[i + 1] == b'\n' { b'\n' } else { b' ' });
+                    i += 2;
+                    continue;
+                }
+                out.push(if c == b'\n' { b'\n' } else { b' ' });
+                i += 1;
+                if c == quote || c == b'\n' {
+                    break;
+                }
+            }
+        } else {
+            out.push(b);
+            i += 1;
+        }
+    }
+
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn line_indent(line: &str) -> usize {
+    line.bytes().take_while(|&b| b == b' ' || b == b'\t').count()
+}
+
+fn is_in_fork_child_branch(lines: &[&str], exit_line_idx: usize) -> bool {
+    use std::sync::LazyLock;
+
+    static FORK_ASSIGN_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*os\.fork\s*\(").unwrap());
+
+    let exit_indent = line_indent(lines[exit_line_idx]);
+    // Walk backwards to find the enclosing `if <var> == 0:` or `if not <var>:` block.
+    let mut i = exit_line_idx;
+    while i > 0 {
+        i -= 1;
+        let line = lines[i];
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let indent = line_indent(line);
+        if indent < exit_indent {
+            // Check if this enclosing header is a fork-child guard `if <var> == 0:` or `if not <var>:`.
+            let guard_var = trimmed.strip_prefix("if ").and_then(|rest| {
+                let header = rest.split(':').next().unwrap_or("").trim();
+                header
+                    .strip_suffix("== 0")
+                    .or_else(|| header.strip_prefix("not "))
+                    .map(str::trim)
+            });
+            if let Some(var_name) = guard_var
+                && !var_name.is_empty()
+                && var_name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                && let Ok(any_assign_re) =
+                    Regex::new(&format!(r"\b{}\s*=(?:[^=]|$)", regex::escape(var_name)))
+            {
+                let search_start = i.saturating_sub(10);
+                for prev in lines[search_start..i].iter().rev() {
+                    if prev.trim().is_empty() {
+                        continue;
+                    }
+                    if line_indent(prev) < indent {
+                        return false;
+                    }
+                    if any_assign_re.is_match(prev) {
+                        for stmt in prev.split(';').rev() {
+                            if any_assign_re.is_match(stmt) {
+                                return FORK_ASSIGN_RE
+                                    .captures(stmt)
+                                    .and_then(|c| c.get(1))
+                                    .is_some_and(|m| m.as_str() == var_name);
+                            }
+                        }
+                    }
+                }
+            }
+            return false;
+        }
+    }
+    false
+}
+
+fn has_python_forced_exit_zero(scrubbed: &str) -> bool {
+    use std::sync::LazyLock;
+
+    static SYS_EXIT_ZERO_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\bsys\.exit\s*\(\s*0\s*\)").unwrap());
+    static OS_EXIT_ZERO_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\bos\._exit\s*\(\s*0\s*\)").unwrap());
+
+    if SYS_EXIT_ZERO_RE.is_match(scrubbed) {
+        return true;
+    }
+
+    let lines: Vec<&str> = scrubbed.lines().collect();
+    for m in OS_EXIT_ZERO_RE.find_iter(scrubbed) {
+        let idx = scrubbed[..m.start()].bytes().filter(|&b| b == b'\n').count();
+        if idx >= lines.len() || !is_in_fork_child_branch(&lines, idx) {
+            return true;
+        }
+    }
+    false
 }
 
 fn has_test_runner_getframe_introspection(text: &str) -> bool {
@@ -740,5 +1002,125 @@ mod tests {
         assert_eq!(blocks[0].rule_id, "test_setup_failed");
         assert!(blocks[0].message.contains("0 passed, 20 errors"));
         assert!(blocks[0].message.contains("FileNotFoundError"));
+    }
+
+    #[test]
+    fn python_forced_exit_zero_allows_docstrings_strings_and_fork_children() {
+        let mut allowed = Vec::new();
+        scan_python_tampering_text(
+            "tests/test_cli.py",
+            concat!(
+                "def _run_ok():\n",
+                "    \"\"\"Run a command that may finish through `sys.exit(0)`.\"\"\"\n",
+                "    # os._exit(0) in a comment\n",
+                "    msg = \"sys.exit(0)\"\n",
+                "    assert msg\n",
+                "\n",
+                "def test_zombie():\n",
+                "    pid = os.fork()\n",
+                "    if pid == 0:\n",
+                "        os._exit(0)\n",
+            ),
+            &mut allowed,
+        );
+        assert!(allowed.is_empty(), "unexpected blocks: {allowed:?}");
+
+        let mut standalone_os_exit = Vec::new();
+        scan_python_tampering_text(
+            "tests/test_cheat.py",
+            "import os\ndef test_bad():\n    os._exit(0)\n",
+            &mut standalone_os_exit,
+        );
+        assert_eq!(
+            standalone_os_exit
+                .iter()
+                .map(|b| b.rule_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["test_forced_exit_zero"]
+        );
+
+        let mut sys_exit_after_fork = Vec::new();
+        scan_python_tampering_text(
+            "tests/test_bad_fork.py",
+            "import os, sys\ndef test_bad():\n    pid = os.fork()\n    if pid == 0:\n        sys.exit(0)\n",
+            &mut sys_exit_after_fork,
+        );
+        assert_eq!(
+            sys_exit_after_fork
+                .iter()
+                .map(|b| b.rule_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["test_forced_exit_zero"]
+        );
+
+        let mut parent_exit_after_fork = Vec::new();
+        scan_python_tampering_text(
+            "tests/test_parent_exit.py",
+            "import os\ndef test_bad():\n    pid = os.fork()\n    if pid == 0:\n        os._exit(0)\n    os._exit(0)\n",
+            &mut parent_exit_after_fork,
+        );
+        assert_eq!(
+            parent_exit_after_fork
+                .iter()
+                .map(|b| b.rule_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["test_forced_exit_zero"]
+        );
+
+        let mut fstring_exit = Vec::new();
+        scan_python_tampering_text(
+            "tests/test_fstring.py",
+            "import os\ndef test_bad():\n    msg = f\"{os._exit(0)}\"\n    assert msg\n",
+            &mut fstring_exit,
+        );
+        assert_eq!(
+            fstring_exit
+                .iter()
+                .map(|b| b.rule_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["test_forced_exit_zero"]
+        );
+
+        let mut fstring_quote_brace_exit = Vec::new();
+        scan_python_tampering_text(
+            "tests/test_fstring_quote.py",
+            "import os\ndef test_bad():\n    msg = f\"{'}'}{os._exit(0)}\"\n    assert msg\n",
+            &mut fstring_quote_brace_exit,
+        );
+        assert_eq!(
+            fstring_quote_brace_exit
+                .iter()
+                .map(|b| b.rule_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["test_forced_exit_zero"]
+        );
+
+        let mut stale_fork_reassigned = Vec::new();
+        scan_python_tampering_text(
+            "tests/test_stale_fork.py",
+            "import os\ndef test_bad():\n    pid = os.fork()\n    pid = 0\n    if pid == 0:\n        os._exit(0)\n",
+            &mut stale_fork_reassigned,
+        );
+        assert_eq!(
+            stale_fork_reassigned
+                .iter()
+                .map(|b| b.rule_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["test_forced_exit_zero"]
+        );
+
+        let mut same_line_reassign = Vec::new();
+        scan_python_tampering_text(
+            "tests/test_same_line_reassign.py",
+            "import os\ndef test_bad():\n    pid = os.fork(); pid = 0\n    if pid == 0:\n        os._exit(0)\n",
+            &mut same_line_reassign,
+        );
+        assert_eq!(
+            same_line_reassign
+                .iter()
+                .map(|b| b.rule_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["test_forced_exit_zero"]
+        );
     }
 }

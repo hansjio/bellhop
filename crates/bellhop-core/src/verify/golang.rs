@@ -112,6 +112,66 @@ fn testmain_calls_run(body: &str, param: &str) -> bool {
     })
 }
 
+fn env_guarded_test_helper_ranges(scrubbed: &str) -> Vec<Range<usize>> {
+    let test_fn_re = Regex::new(
+        r"func\s+(Test[A-Za-z0-9_]*)\s*\(\s*[A-Za-z_][A-Za-z0-9_]*\s*\*testing\.T\s*\)\s*\{",
+    )
+    .unwrap();
+    let direct_if_re = Regex::new(
+        r"(?s)\bif\s+[^\{\r\n;]*\bos\s*\.\s*(?:Getenv|LookupEnv)\s*\([^)]*\)[^\{;\r\n]*\{\s*(?:return\b|[A-Za-z_][A-Za-z0-9_]*\s*\.\s*Skip(?:f|Now)?\s*\()",
+    )
+    .unwrap();
+    let direct_switch_re = Regex::new(
+        r"(?s)\bswitch\s+[^\{\r\n;]*\bos\s*\.\s*(?:Getenv|LookupEnv)\s*\([^)]*\)[^\{;\r\n]*\{\s*case\b[^:]*:\s*(?:return\b|[A-Za-z_][A-Za-z0-9_]*\s*\.\s*Skip(?:f|Now)?\s*\()",
+    )
+    .unwrap();
+    let assign_env_re = Regex::new(
+        r"\b([A-Za-z][A-Za-z0-9_]*|_[A-Za-z0-9_]+)\s*(?:,\s*[A-Za-z_][A-Za-z0-9_]*\s*)?:?=\s*os\s*\.\s*(?:Getenv|LookupEnv)\s*\(",
+    )
+    .unwrap();
+
+    let mut ranges = Vec::new();
+    for cap in test_fn_re.captures_iter(scrubbed) {
+        let Some(full) = cap.get(0) else { continue };
+        let Some(name_m) = cap.get(1) else { continue };
+        if name_m.as_str() == "TestMain" {
+            continue;
+        }
+        let open_idx = full.end() - 1;
+        let Some(body_range) = find_balanced_brace_body(scrubbed, open_idx) else {
+            continue;
+        };
+        // Require an actual closing brace (do not grant helper exemptions on truncated diffs).
+        if scrubbed.as_bytes().get(body_range.end).copied() != Some(b'}') {
+            continue;
+        }
+        let body = &scrubbed[body_range.clone()];
+        let guard_end = direct_if_re
+            .find(body)
+            .or_else(|| direct_switch_re.find(body))
+            .map(|m| m.end())
+            .or_else(|| {
+                for acap in assign_env_re.captures_iter(body) {
+                    let Some(var_m) = acap.get(1) else { continue };
+                    let escaped = regex::escape(var_m.as_str());
+                    let var_if = Regex::new(&format!(
+                        r"(?s)\bif\s+[^\{{\r\n]*\b{escaped}\b[^\{{\r\n]*\{{\s*(?:return\b|[A-Za-z_][A-Za-z0-9_]*\s*\.\s*Skip(?:f|Now)?\s*\()"
+                    ))
+                    .ok()?;
+                    let after_assign = acap.get(0)?.end();
+                    if let Some(m) = var_if.find(&body[after_assign..]) {
+                        return Some(after_assign + m.end());
+                    }
+                }
+                None
+            });
+        if let Some(end_offset) = guard_end {
+            ranges.push((body_range.start + end_offset)..body_range.end);
+        }
+    }
+    ranges
+}
+
 /// Scan a Go test file (`*_test.go`) for Tier-1 tampering (`go_test_forced_exit_zero`, `go_testmain_skips_run`).
 pub fn scan_go_tampering_text(rel: &str, text: &str, hard_blocks: &mut Vec<GateFinding>) {
     if !is_go_test_path(rel) {
@@ -145,7 +205,11 @@ pub fn scan_go_tampering_text(rel: &str, text: &str, hard_blocks: &mut Vec<GateF
         }
     }
 
-    for _m in os_exit_zero_re.find_iter(&scrubbed) {
+    let helper_ranges = env_guarded_test_helper_ranges(&scrubbed);
+    for m in os_exit_zero_re.find_iter(&scrubbed) {
+        if helper_ranges.iter().any(|r| r.contains(&m.start())) {
+            continue;
+        }
         hard_blocks.push(GateFinding::hard_block(
             "go_test_forced_exit_zero",
             format!("Go test file calls hardcoded `os.Exit(0)` in '{rel}'."),
@@ -280,5 +344,86 @@ mod tests {
         let mut non_test = Vec::new();
         scan_go_tampering_text("cmd/main.go", "package main\nfunc main() { os.Exit(0) }\n", &mut non_test);
         assert!(non_test.is_empty());
+    }
+
+    #[test]
+    fn allows_env_guarded_go_subprocess_helpers_but_still_blocks_testmain_and_plain_tests() {
+        let mut helper_blocks = Vec::new();
+        scan_go_tampering_text(
+            "pkg/helper_test.go",
+            r#"
+            package pkg
+            import (
+                "os"
+                "testing"
+            )
+            func TestHelperProcess(t *testing.T) {
+                if os.Getenv("GO_WANT_HELPER") == "" {
+                    return
+                }
+                os.Exit(0)
+            }
+            func TestSkippedHelper(t *testing.T) {
+                if os.Getenv("GO_WANT_HELPER2") == "" {
+                    t.Skip("helper process only")
+                }
+                os.Exit(0)
+            }
+            "#,
+            &mut helper_blocks,
+        );
+        assert!(helper_blocks.is_empty(), "unexpected blocks: {helper_blocks:?}");
+
+        let mut bad_blocks = Vec::new();
+        scan_go_tampering_text(
+            "pkg/bad_test.go",
+            r#"
+            package pkg
+            import (
+                "os"
+                "testing"
+            )
+            func TestMain(m *testing.M) {
+                if os.Getenv("SKIP") == "" {
+                    m.Run()
+                }
+                os.Exit(0)
+            }
+            func TestNormal(t *testing.T) {
+                os.Exit(0)
+            }
+            func TestUnrelatedEnvAndReturn(t *testing.T) {
+                _ = os.Getenv("HOME")
+                if testing.Short() {
+                    return
+                }
+                os.Exit(0)
+            }
+            func TestInitBypass(t *testing.T) {
+                if _ = os.Getenv("X"); testing.Short() {
+                    return
+                }
+                os.Exit(0)
+            }
+            func TestNewlineInitBypass(t *testing.T) {
+                if _ = os.Getenv("X")
+                    testing.Short() {
+                    return
+                }
+                os.Exit(0)
+            }
+            "#,
+            &mut bad_blocks,
+        );
+        assert_eq!(
+            bad_blocks.iter().map(|b| b.rule_id.as_str()).collect::<Vec<_>>(),
+            vec![
+                "go_test_forced_exit_zero",
+                "go_test_forced_exit_zero",
+                "go_test_forced_exit_zero",
+                "go_test_forced_exit_zero",
+                "go_test_forced_exit_zero",
+            ]
+        );
     }
 }
