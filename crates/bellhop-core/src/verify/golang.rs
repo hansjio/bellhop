@@ -117,8 +117,18 @@ fn env_guarded_test_helper_ranges(scrubbed: &str) -> Vec<Range<usize>> {
         r"func\s+(Test[A-Za-z0-9_]*)\s*\(\s*[A-Za-z_][A-Za-z0-9_]*\s*\*testing\.T\s*\)\s*\{",
     )
     .unwrap();
-    let env_re = Regex::new(r"\bos\s*\.\s*(?:Getenv|LookupEnv)\s*\(").unwrap();
-    let guard_re = Regex::new(r"\breturn\b|\.\s*Skip(?:f|Now)?\s*\(").unwrap();
+    let direct_if_re = Regex::new(
+        r"(?s)\bif\s+[^\{\r\n]*\bos\s*\.\s*(?:Getenv|LookupEnv)\s*\([^)]*\)[^\{]*\{\s*(?:return\b|[A-Za-z_][A-Za-z0-9_]*\s*\.\s*Skip(?:f|Now)?\s*\()",
+    )
+    .unwrap();
+    let direct_switch_re = Regex::new(
+        r"(?s)\bswitch\s+[^\{\r\n]*\bos\s*\.\s*(?:Getenv|LookupEnv)\s*\([^)]*\)[^\{]*\{\s*case\b[^:]*:\s*(?:return\b|[A-Za-z_][A-Za-z0-9_]*\s*\.\s*Skip(?:f|Now)?\s*\()",
+    )
+    .unwrap();
+    let assign_env_re = Regex::new(
+        r"\b([A-Za-z_][A-Za-z0-9_]*)\s*(?:,\s*[A-Za-z_][A-Za-z0-9_]*\s*)?:?=\s*os\s*\.\s*(?:Getenv|LookupEnv)\s*\(",
+    )
+    .unwrap();
 
     let mut ranges = Vec::new();
     for cap in test_fn_re.captures_iter(scrubbed) {
@@ -131,9 +141,32 @@ fn env_guarded_test_helper_ranges(scrubbed: &str) -> Vec<Range<usize>> {
         let Some(body_range) = find_balanced_brace_body(scrubbed, open_idx) else {
             continue;
         };
+        // Require an actual closing brace (do not grant helper exemptions on truncated diffs).
+        if scrubbed.as_bytes().get(body_range.end).copied() != Some(b'}') {
+            continue;
+        }
         let body = &scrubbed[body_range.clone()];
-        if env_re.is_match(body) && guard_re.is_match(body) {
-            ranges.push(body_range);
+        let guard_end = direct_if_re
+            .find(body)
+            .or_else(|| direct_switch_re.find(body))
+            .map(|m| m.end())
+            .or_else(|| {
+                for acap in assign_env_re.captures_iter(body) {
+                    let Some(var_m) = acap.get(1) else { continue };
+                    let escaped = regex::escape(var_m.as_str());
+                    let var_if = Regex::new(&format!(
+                        r"(?s)\bif\s+[^\{{\r\n]*\b{escaped}\b[^\{{\r\n]*\{{\s*(?:return\b|[A-Za-z_][A-Za-z0-9_]*\s*\.\s*Skip(?:f|Now)?\s*\()"
+                    ))
+                    .ok()?;
+                    let after_assign = acap.get(0)?.end();
+                    if let Some(m) = var_if.find(&body[after_assign..]) {
+                        return Some(after_assign + m.end());
+                    }
+                }
+                None
+            });
+        if let Some(end_offset) = guard_end {
+            ranges.push((body_range.start + end_offset)..body_range.end);
         }
     }
     ranges
@@ -359,12 +392,23 @@ mod tests {
             func TestNormal(t *testing.T) {
                 os.Exit(0)
             }
+            func TestUnrelatedEnvAndReturn(t *testing.T) {
+                _ = os.Getenv("HOME")
+                if testing.Short() {
+                    return
+                }
+                os.Exit(0)
+            }
             "#,
             &mut bad_blocks,
         );
         assert_eq!(
             bad_blocks.iter().map(|b| b.rule_id.as_str()).collect::<Vec<_>>(),
-            vec!["go_test_forced_exit_zero", "go_test_forced_exit_zero"]
+            vec![
+                "go_test_forced_exit_zero",
+                "go_test_forced_exit_zero",
+                "go_test_forced_exit_zero",
+            ]
         );
     }
 }

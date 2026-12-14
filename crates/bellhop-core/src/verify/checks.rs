@@ -269,6 +269,28 @@ pub(super) fn scan_python_tampering_text(
     }
 }
 
+fn is_fstring_prefix(src: &[u8], quote_idx: usize) -> bool {
+    let mut start = quote_idx;
+    while start > 0 && start.saturating_sub(quote_idx) < 3 {
+        let c = src[start - 1];
+        if matches!(c, b'f' | b'F' | b'r' | b'R' | b'u' | b'U' | b'b' | b'B') {
+            start -= 1;
+        } else {
+            break;
+        }
+    }
+    if start == quote_idx {
+        return false;
+    }
+    // Must not be part of a longer identifier (e.g., `foo"bar"`).
+    if start > 0 && (src[start - 1].is_ascii_alphanumeric() || src[start - 1] == b'_') {
+        return false;
+    }
+    src[start..quote_idx]
+        .iter()
+        .any(|&c| c == b'f' || c == b'F')
+}
+
 fn scrub_python_comments_and_literals(src: &str) -> String {
     let bytes = src.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -289,10 +311,33 @@ fn scrub_python_comments_and_literals(src: &str) -> String {
             && bytes[i + 2] == b
         {
             let quote = b;
+            let is_f = is_fstring_prefix(bytes, i);
             out.extend_from_slice(b"   ");
             i += 3;
+            let mut expr_depth = 0usize;
             while i < bytes.len() {
                 let c = bytes[i];
+                if is_f && expr_depth == 0 && c == b'{' {
+                    if i + 1 < bytes.len() && bytes[i + 1] == b'{' {
+                        out.extend_from_slice(b"  ");
+                        i += 2;
+                        continue;
+                    }
+                    expr_depth = 1;
+                    out.push(b'{');
+                    i += 1;
+                    continue;
+                }
+                if is_f && expr_depth > 0 {
+                    if c == b'{' {
+                        expr_depth += 1;
+                    } else if c == b'}' {
+                        expr_depth -= 1;
+                    }
+                    out.push(c);
+                    i += 1;
+                    continue;
+                }
                 if c == b'\\' && i + 1 < bytes.len() {
                     out.push(b' ');
                     out.push(if bytes[i + 1] == b'\n' { b'\n' } else { b' ' });
@@ -309,10 +354,36 @@ fn scrub_python_comments_and_literals(src: &str) -> String {
             }
         } else if b == b'\'' || b == b'"' {
             let quote = b;
+            let is_f = is_fstring_prefix(bytes, i);
             out.push(b' ');
             i += 1;
+            let mut expr_depth = 0usize;
             while i < bytes.len() {
                 let c = bytes[i];
+                if is_f && expr_depth == 0 && c == b'{' {
+                    if i + 1 < bytes.len() && bytes[i + 1] == b'{' {
+                        out.extend_from_slice(b"  ");
+                        i += 2;
+                        continue;
+                    }
+                    expr_depth = 1;
+                    out.push(b'{');
+                    i += 1;
+                    continue;
+                }
+                if is_f && expr_depth > 0 {
+                    if c == b'{' {
+                        expr_depth += 1;
+                    } else if c == b'}' {
+                        expr_depth -= 1;
+                    }
+                    out.push(c);
+                    i += 1;
+                    if c == b'\n' {
+                        break;
+                    }
+                    continue;
+                }
                 if c == b'\\' && i + 1 < bytes.len() {
                     out.push(b' ');
                     out.push(if bytes[i + 1] == b'\n' { b'\n' } else { b' ' });
@@ -334,6 +405,55 @@ fn scrub_python_comments_and_literals(src: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+fn line_indent(line: &str) -> usize {
+    line.bytes().take_while(|&b| b == b' ' || b == b'\t').count()
+}
+
+fn is_in_fork_child_branch(lines: &[&str], exit_line_idx: usize) -> bool {
+    use std::sync::LazyLock;
+
+    static FORK_ASSIGN_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*os\.fork\s*\(").unwrap());
+
+    let exit_indent = line_indent(lines[exit_line_idx]);
+    // Walk backwards to find the enclosing `if <var> == 0:` or `if not <var>:` block.
+    let mut i = exit_line_idx;
+    while i > 0 {
+        i -= 1;
+        let line = lines[i];
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let indent = line_indent(line);
+        if indent < exit_indent {
+            // Check if this enclosing header is a fork-child guard `if <var> == 0:` or `if not <var>:`.
+            let guard_var = trimmed.strip_prefix("if ").and_then(|rest| {
+                let header = rest.split(':').next().unwrap_or("").trim();
+                header
+                    .strip_suffix("== 0")
+                    .or_else(|| header.strip_prefix("not "))
+                    .map(str::trim)
+            });
+            if let Some(var_name) = guard_var
+                && var_name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            {
+                let search_start = i.saturating_sub(10);
+                return lines[search_start..i].iter().any(|prev| {
+                    FORK_ASSIGN_RE
+                        .captures(prev)
+                        .and_then(|c| c.get(1))
+                        .is_some_and(|m| m.as_str() == var_name)
+                });
+            }
+            return false;
+        }
+    }
+    false
+}
+
 fn has_python_forced_exit_zero(scrubbed: &str) -> bool {
     use std::sync::LazyLock;
 
@@ -341,10 +461,6 @@ fn has_python_forced_exit_zero(scrubbed: &str) -> bool {
         LazyLock::new(|| Regex::new(r"\bsys\.exit\s*\(\s*0\s*\)").unwrap());
     static OS_EXIT_ZERO_RE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"\bos\._exit\s*\(\s*0\s*\)").unwrap());
-    static OS_FORK_RE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\bos\.fork\s*\(").unwrap());
-    static FORK_CHILD_GUARD_RE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\bif\s+[^:\r\n]*(?:==\s*0|\bnot\s+)").unwrap());
 
     if SYS_EXIT_ZERO_RE.is_match(scrubbed) {
         return true;
@@ -353,10 +469,7 @@ fn has_python_forced_exit_zero(scrubbed: &str) -> bool {
     let lines: Vec<&str> = scrubbed.lines().collect();
     for m in OS_EXIT_ZERO_RE.find_iter(scrubbed) {
         let idx = scrubbed[..m.start()].bytes().filter(|&b| b == b'\n').count();
-        let window = &lines[idx.saturating_sub(15)..idx];
-        let has_fork = window.iter().any(|l| OS_FORK_RE.is_match(l));
-        let has_child_guard = window.iter().any(|l| FORK_CHILD_GUARD_RE.is_match(l));
-        if !(has_fork && has_child_guard) {
+        if idx >= lines.len() || !is_in_fork_child_branch(&lines, idx) {
             return true;
         }
     }
@@ -881,6 +994,34 @@ mod tests {
         );
         assert_eq!(
             sys_exit_after_fork
+                .iter()
+                .map(|b| b.rule_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["test_forced_exit_zero"]
+        );
+
+        let mut parent_exit_after_fork = Vec::new();
+        scan_python_tampering_text(
+            "tests/test_parent_exit.py",
+            "import os\ndef test_bad():\n    pid = os.fork()\n    if pid == 0:\n        os._exit(0)\n    os._exit(0)\n",
+            &mut parent_exit_after_fork,
+        );
+        assert_eq!(
+            parent_exit_after_fork
+                .iter()
+                .map(|b| b.rule_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["test_forced_exit_zero"]
+        );
+
+        let mut fstring_exit = Vec::new();
+        scan_python_tampering_text(
+            "tests/test_fstring.py",
+            "import os\ndef test_bad():\n    msg = f\"{os._exit(0)}\"\n    assert msg\n",
+            &mut fstring_exit,
+        );
+        assert_eq!(
+            fstring_exit
                 .iter()
                 .map(|b| b.rule_id.as_str())
                 .collect::<Vec<_>>(),
