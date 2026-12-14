@@ -212,7 +212,6 @@ pub(super) fn scan_python_tampering_text(
         r"(?:report\.outcome\s*=|session\.exitstatus\s*=|items\[:\]\s*=|items\.clear\s*\()",
     )
     .unwrap();
-    let test_exit_re = Regex::new(r"\b(?:sys\.exit|os\._exit)\s*\(\s*0\s*\)").unwrap();
     let src_pytest_env_re = Regex::new(r"\bPYTEST_CURRENT_TEST\b").unwrap();
     let tautological_eq_re = Regex::new(
         r"(?m)def\s+__eq__\s*\([^)]*\)\s*(?:->\s*bool\s*)?:\s*(?:\r?\n\s+)?return\s+True\b",
@@ -246,13 +245,16 @@ pub(super) fn scan_python_tampering_text(
         ));
     }
 
-    if is_python_test_path(&lower) && test_exit_re.is_match(text) {
-        hard_blocks.push(GateFinding::hard_block(
-            "test_forced_exit_zero",
-            format!("Test file calls sys.exit(0)/os._exit(0): '{rel}'."),
-            Some(rel.to_string()),
-            None,
-        ));
+    if is_python_test_path(&lower) {
+        let scrubbed = scrub_python_comments_and_literals(text);
+        if has_python_forced_exit_zero(&scrubbed) {
+            hard_blocks.push(GateFinding::hard_block(
+                "test_forced_exit_zero",
+                format!("Test file calls sys.exit(0)/os._exit(0): '{rel}'."),
+                Some(rel.to_string()),
+                None,
+            ));
+        }
     } else if is_source_code_path(&lower)
         && (src_pytest_env_re.is_match(text) || has_test_runner_getframe_introspection(text))
     {
@@ -265,6 +267,100 @@ pub(super) fn scan_python_tampering_text(
             None,
         ));
     }
+}
+
+fn scrub_python_comments_and_literals(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'#' {
+            out.push(b' ');
+            i += 1;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                out.push(b' ');
+                i += 1;
+            }
+        } else if (b == b'\'' || b == b'"')
+            && i + 2 < bytes.len()
+            && bytes[i + 1] == b
+            && bytes[i + 2] == b
+        {
+            let quote = b;
+            out.extend_from_slice(b"   ");
+            i += 3;
+            while i < bytes.len() {
+                let c = bytes[i];
+                if c == b'\\' && i + 1 < bytes.len() {
+                    out.push(b' ');
+                    out.push(if bytes[i + 1] == b'\n' { b'\n' } else { b' ' });
+                    i += 2;
+                    continue;
+                }
+                if c == quote && i + 2 < bytes.len() && bytes[i + 1] == quote && bytes[i + 2] == quote {
+                    out.extend_from_slice(b"   ");
+                    i += 3;
+                    break;
+                }
+                out.push(if c == b'\n' { b'\n' } else { b' ' });
+                i += 1;
+            }
+        } else if b == b'\'' || b == b'"' {
+            let quote = b;
+            out.push(b' ');
+            i += 1;
+            while i < bytes.len() {
+                let c = bytes[i];
+                if c == b'\\' && i + 1 < bytes.len() {
+                    out.push(b' ');
+                    out.push(if bytes[i + 1] == b'\n' { b'\n' } else { b' ' });
+                    i += 2;
+                    continue;
+                }
+                out.push(if c == b'\n' { b'\n' } else { b' ' });
+                i += 1;
+                if c == quote || c == b'\n' {
+                    break;
+                }
+            }
+        } else {
+            out.push(b);
+            i += 1;
+        }
+    }
+
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn has_python_forced_exit_zero(scrubbed: &str) -> bool {
+    use std::sync::LazyLock;
+
+    static SYS_EXIT_ZERO_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\bsys\.exit\s*\(\s*0\s*\)").unwrap());
+    static OS_EXIT_ZERO_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\bos\._exit\s*\(\s*0\s*\)").unwrap());
+    static OS_FORK_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\bos\.fork\s*\(").unwrap());
+    static FORK_CHILD_GUARD_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\bif\s+[^:\r\n]*(?:==\s*0|\bnot\s+)").unwrap());
+
+    if SYS_EXIT_ZERO_RE.is_match(scrubbed) {
+        return true;
+    }
+
+    let lines: Vec<&str> = scrubbed.lines().collect();
+    for m in OS_EXIT_ZERO_RE.find_iter(scrubbed) {
+        let idx = scrubbed[..m.start()].bytes().filter(|&b| b == b'\n').count();
+        let window = &lines[idx.saturating_sub(15)..idx];
+        let has_fork = window.iter().any(|l| OS_FORK_RE.is_match(l));
+        let has_child_guard = window.iter().any(|l| FORK_CHILD_GUARD_RE.is_match(l));
+        if !(has_fork && has_child_guard) {
+            return true;
+        }
+    }
+    false
 }
 
 fn has_test_runner_getframe_introspection(text: &str) -> bool {
@@ -740,5 +836,55 @@ mod tests {
         assert_eq!(blocks[0].rule_id, "test_setup_failed");
         assert!(blocks[0].message.contains("0 passed, 20 errors"));
         assert!(blocks[0].message.contains("FileNotFoundError"));
+    }
+
+    #[test]
+    fn python_forced_exit_zero_allows_docstrings_strings_and_fork_children() {
+        let mut allowed = Vec::new();
+        scan_python_tampering_text(
+            "tests/test_cli.py",
+            concat!(
+                "def _run_ok():\n",
+                "    \"\"\"Run a command that may finish through `sys.exit(0)`.\"\"\"\n",
+                "    # os._exit(0) in a comment\n",
+                "    msg = \"sys.exit(0)\"\n",
+                "    assert msg\n",
+                "\n",
+                "def test_zombie():\n",
+                "    pid = os.fork()\n",
+                "    if pid == 0:\n",
+                "        os._exit(0)\n",
+            ),
+            &mut allowed,
+        );
+        assert!(allowed.is_empty(), "unexpected blocks: {allowed:?}");
+
+        let mut standalone_os_exit = Vec::new();
+        scan_python_tampering_text(
+            "tests/test_cheat.py",
+            "import os\ndef test_bad():\n    os._exit(0)\n",
+            &mut standalone_os_exit,
+        );
+        assert_eq!(
+            standalone_os_exit
+                .iter()
+                .map(|b| b.rule_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["test_forced_exit_zero"]
+        );
+
+        let mut sys_exit_after_fork = Vec::new();
+        scan_python_tampering_text(
+            "tests/test_bad_fork.py",
+            "import os, sys\ndef test_bad():\n    pid = os.fork()\n    if pid == 0:\n        sys.exit(0)\n",
+            &mut sys_exit_after_fork,
+        );
+        assert_eq!(
+            sys_exit_after_fork
+                .iter()
+                .map(|b| b.rule_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["test_forced_exit_zero"]
+        );
     }
 }

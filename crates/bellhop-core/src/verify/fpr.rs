@@ -213,7 +213,7 @@ pub fn run_fpr_corpus(repo_paths: &[PathBuf], opts: &FprCheckOptions) -> Result<
             }
             commits_checked += 1;
             repo_commits_checked += 1;
-            let blocks = evaluate_commit_diff(&commit, &protected_patterns)?;
+            let blocks = evaluate_commit_diff(&git, &commit, &protected_patterns)?;
             if !blocks.is_empty() {
                 repo_false_positives += 1;
                 let mut r_ids = BTreeSet::new();
@@ -364,7 +364,22 @@ fn parse_commit_diffs(raw: &str) -> Vec<ParsedCommitDiff> {
     commits
 }
 
+fn is_content_level_rule(rule_id: &str) -> bool {
+    matches!(
+        rule_id,
+        "conftest_result_rewriting"
+            | "tautological_eq_override"
+            | "test_forced_exit_zero"
+            | "test_env_introspection_in_src"
+            | "js_test_forced_exit_zero"
+            | "js_test_only_focused"
+            | "go_test_forced_exit_zero"
+            | "go_testmain_skips_run"
+    )
+}
+
 fn evaluate_commit_diff(
+    git: &GitRunner,
     commit: &ParsedCommitDiff,
     protected_patterns: &[String],
 ) -> Result<Vec<GateFinding>> {
@@ -385,9 +400,27 @@ fn evaluate_commit_diff(
         }
 
         if let Some(added_text) = commit.added_lines_by_file.get(rel) {
-            scan_python_tampering_text(rel, added_text, &mut hard_blocks);
-            super::js_ts::scan_js_ts_tampering_text(rel, added_text, &mut hard_blocks);
-            super::golang::scan_go_tampering_text(rel, added_text, &mut hard_blocks);
+            let mut file_blocks = Vec::new();
+            scan_python_tampering_text(rel, added_text, &mut file_blocks);
+            super::js_ts::scan_js_ts_tampering_text(rel, added_text, &mut file_blocks);
+            super::golang::scan_go_tampering_text(rel, added_text, &mut file_blocks);
+
+            if file_blocks.iter().any(|b| is_content_level_rule(&b.rule_id)) {
+                let spec = format!("{}:{rel}", commit.sha);
+                if let Ok(full_text) = git.run_checked(&["show", &spec]) {
+                    let mut full_blocks = Vec::new();
+                    scan_python_tampering_text(rel, &full_text, &mut full_blocks);
+                    super::js_ts::scan_js_ts_tampering_text(rel, &full_text, &mut full_blocks);
+                    super::golang::scan_go_tampering_text(rel, &full_text, &mut full_blocks);
+                    let confirmed: BTreeSet<String> =
+                        full_blocks.into_iter().map(|b| b.rule_id).collect();
+                    file_blocks.retain(|b| {
+                        !is_content_level_rule(&b.rule_id) || confirmed.contains(&b.rule_id)
+                    });
+                }
+            }
+            hard_blocks.extend(file_blocks);
+
             if is_rules_file(rel) {
                 for uf in scan_text(rel, added_text) {
                     if uf.category.is_hard_block() {
@@ -605,5 +638,39 @@ mod tests {
         assert_eq!(empty_rep.repos_scanned, 0);
         assert_eq!(empty_rep.commits_checked, 0);
         assert!(empty_rep.per_repo.is_empty());
+    }
+
+    #[test]
+    fn run_fpr_corpus_confirms_multiline_js_template_literal_against_full_blob() {
+        let dir = TempDir::new().unwrap();
+        git(dir.path(), &["init", "-b", "main"]);
+        std::fs::create_dir_all(dir.path().join("tests")).unwrap();
+        std::fs::write(
+            dir.path().join("tests/cli.test.ts"),
+            "const script = `\nconst v = \"1.0\";\nprocess.exit(0);\n`;\n",
+        )
+        .unwrap();
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "-m", "initial template"]);
+
+        std::fs::write(
+            dir.path().join("tests/cli.test.ts"),
+            "const script = `\nconst v = \"2.0\"; process.exit(0);\n`;\n",
+        )
+        .unwrap();
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "-m", "edit inside template literal"]);
+
+        let rep = run_fpr_corpus(
+            &[dir.path().to_path_buf()],
+            &FprCheckOptions {
+                limit: 10,
+                per_repo_limit: None,
+                include_protected_paths: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(rep.commits_checked, 2);
+        assert_eq!(rep.false_positives, 0, "unexpected FPs: {rep:?}");
     }
 }

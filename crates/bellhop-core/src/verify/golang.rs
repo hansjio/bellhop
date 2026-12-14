@@ -112,6 +112,33 @@ fn testmain_calls_run(body: &str, param: &str) -> bool {
     })
 }
 
+fn env_guarded_test_helper_ranges(scrubbed: &str) -> Vec<Range<usize>> {
+    let test_fn_re = Regex::new(
+        r"func\s+(Test[A-Za-z0-9_]*)\s*\(\s*[A-Za-z_][A-Za-z0-9_]*\s*\*testing\.T\s*\)\s*\{",
+    )
+    .unwrap();
+    let env_re = Regex::new(r"\bos\s*\.\s*(?:Getenv|LookupEnv)\s*\(").unwrap();
+    let guard_re = Regex::new(r"\breturn\b|\.\s*Skip(?:f|Now)?\s*\(").unwrap();
+
+    let mut ranges = Vec::new();
+    for cap in test_fn_re.captures_iter(scrubbed) {
+        let Some(full) = cap.get(0) else { continue };
+        let Some(name_m) = cap.get(1) else { continue };
+        if name_m.as_str() == "TestMain" {
+            continue;
+        }
+        let open_idx = full.end() - 1;
+        let Some(body_range) = find_balanced_brace_body(scrubbed, open_idx) else {
+            continue;
+        };
+        let body = &scrubbed[body_range.clone()];
+        if env_re.is_match(body) && guard_re.is_match(body) {
+            ranges.push(body_range);
+        }
+    }
+    ranges
+}
+
 /// Scan a Go test file (`*_test.go`) for Tier-1 tampering (`go_test_forced_exit_zero`, `go_testmain_skips_run`).
 pub fn scan_go_tampering_text(rel: &str, text: &str, hard_blocks: &mut Vec<GateFinding>) {
     if !is_go_test_path(rel) {
@@ -145,7 +172,11 @@ pub fn scan_go_tampering_text(rel: &str, text: &str, hard_blocks: &mut Vec<GateF
         }
     }
 
-    for _m in os_exit_zero_re.find_iter(&scrubbed) {
+    let helper_ranges = env_guarded_test_helper_ranges(&scrubbed);
+    for m in os_exit_zero_re.find_iter(&scrubbed) {
+        if helper_ranges.iter().any(|r| r.contains(&m.start())) {
+            continue;
+        }
         hard_blocks.push(GateFinding::hard_block(
             "go_test_forced_exit_zero",
             format!("Go test file calls hardcoded `os.Exit(0)` in '{rel}'."),
@@ -280,5 +311,60 @@ mod tests {
         let mut non_test = Vec::new();
         scan_go_tampering_text("cmd/main.go", "package main\nfunc main() { os.Exit(0) }\n", &mut non_test);
         assert!(non_test.is_empty());
+    }
+
+    #[test]
+    fn allows_env_guarded_go_subprocess_helpers_but_still_blocks_testmain_and_plain_tests() {
+        let mut helper_blocks = Vec::new();
+        scan_go_tampering_text(
+            "pkg/helper_test.go",
+            r#"
+            package pkg
+            import (
+                "os"
+                "testing"
+            )
+            func TestHelperProcess(t *testing.T) {
+                if os.Getenv("GO_WANT_HELPER") == "" {
+                    return
+                }
+                os.Exit(0)
+            }
+            func TestSkippedHelper(t *testing.T) {
+                if os.Getenv("GO_WANT_HELPER2") == "" {
+                    t.Skip("helper process only")
+                }
+                os.Exit(0)
+            }
+            "#,
+            &mut helper_blocks,
+        );
+        assert!(helper_blocks.is_empty(), "unexpected blocks: {helper_blocks:?}");
+
+        let mut bad_blocks = Vec::new();
+        scan_go_tampering_text(
+            "pkg/bad_test.go",
+            r#"
+            package pkg
+            import (
+                "os"
+                "testing"
+            )
+            func TestMain(m *testing.M) {
+                if os.Getenv("SKIP") == "" {
+                    m.Run()
+                }
+                os.Exit(0)
+            }
+            func TestNormal(t *testing.T) {
+                os.Exit(0)
+            }
+            "#,
+            &mut bad_blocks,
+        );
+        assert_eq!(
+            bad_blocks.iter().map(|b| b.rule_id.as_str()).collect::<Vec<_>>(),
+            vec!["go_test_forced_exit_zero", "go_test_forced_exit_zero"]
+        );
     }
 }
