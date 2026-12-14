@@ -490,10 +490,14 @@ fn is_in_fork_child_branch(lines: &[&str], exit_line_idx: usize) -> bool {
                         return false;
                     }
                     if any_assign_re.is_match(prev) {
-                        return FORK_ASSIGN_RE
-                            .captures(prev)
-                            .and_then(|c| c.get(1))
-                            .is_some_and(|m| m.as_str() == var_name);
+                        for stmt in prev.split(';').rev() {
+                            if any_assign_re.is_match(stmt) {
+                                return FORK_ASSIGN_RE
+                                    .captures(stmt)
+                                    .and_then(|c| c.get(1))
+                                    .is_some_and(|m| m.as_str() == var_name);
+                            }
+                        }
                     }
                 }
             }
@@ -1099,6 +1103,20 @@ mod tests {
         );
         assert_eq!(
             stale_fork_reassigned
+                .iter()
+                .map(|b| b.rule_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["test_forced_exit_zero"]
+        );
+
+        let mut same_line_reassign = Vec::new();
+        scan_python_tampering_text(
+            "tests/test_same_line_reassign.py",
+            "import os\ndef test_bad():\n    pid = os.fork(); pid = 0\n    if pid == 0:\n        os._exit(0)\n",
+            &mut same_line_reassign,
+        );
+        assert_eq!(
+            same_line_reassign
                 .iter()
                 .map(|b| b.rule_id.as_str())
                 .collect::<Vec<_>>(),
