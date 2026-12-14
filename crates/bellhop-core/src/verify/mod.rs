@@ -1132,10 +1132,11 @@ fn is_shallow_boundary_commit(git: &GitRunner, head_sha: &str) -> Result<bool> {
     } else {
         git.repo_root().join(path)
     };
-    if !shallow_path.is_file() {
-        return Ok(false);
-    }
-    let contents = std::fs::read_to_string(&shallow_path)?;
+    let contents = match std::fs::read_to_string(&shallow_path) {
+        Ok(c) => c,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e.into()),
+    };
     Ok(contents
         .lines()
         .any(|line| line.trim().eq_ignore_ascii_case(head_sha)))
