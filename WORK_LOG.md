@@ -221,3 +221,13 @@
   - `crates/bellhop-core/tests/verify_gate_regression.rs`
   - `docs/OPEN_QUESTIONS.md`
   - `schemas/verify-report.v1.schema.json`
+
+## v0.4.0 Release: Ranks 4-6, 10-Repo FPR + 8-Repo AI Pilot, & Doc Sync (`verified_at: d4c4ed3`)
+- **Summary:** Shipped v0.4.0 Ranks 4-6 (catch-rate with Wilson CI, JS/TS oxc + Go rules, --staged/Git pre-commit, declarative [[custom_rules]]), dogfooding fixes (#84/#85), 10-repo 0/3500 OSS FPR + 8-repo AI-assisted pilot narrowing (#86, 0/1600 post-fix), known_gaps/README/eval doc sync, release.yml semver tag filter, and workspace version bump 0.3.1 -> 0.4.0.
+- **Verification:** Not run in this digest call
+- **Commits:**
+  - `d4c4ed3 chore(release): prepare v0.4.0`
+  - `34e06b3 fix(verify): narrow Tier-1 exit(0) and fpr-check rules from 8-repo pilot (#86)`
+  - `487cf62 fix(verify): write --sarif outside --ci and skip shallow-root diff in custom_rules (#85)`
+  - `8363a99 chore: track AGENTS.md and align chat-rename rule (#83)`
+  - `d863016 feat(verify,config): v0.4.0 Rank 6 declarative custom rules in .bellhop.toml (#81)`
