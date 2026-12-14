@@ -1534,7 +1534,7 @@ remediation = "Avoid touching existing.js."
                 "-c",
                 "user.name=Test",
                 "-c",
-                "user.email=test@example.com",
+                "user.email=test@localhost",
                 "commit",
                 "-m",
                 "orphan root",
