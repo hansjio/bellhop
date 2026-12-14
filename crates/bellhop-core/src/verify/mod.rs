@@ -480,7 +480,7 @@ fn verify_staged_inner(repo_path: &Path, opts: &VerifyOptions) -> Result<VerifyR
         VerifyStatus::Blocked => 2,
     };
 
-    Ok(VerifyReport {
+    let report = VerifyReport {
         schema: VERIFY_JSON_SCHEMA_ID.to_string(),
         schema_version: VERIFY_JSON_SCHEMA_VERSION,
         tool_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -505,7 +505,11 @@ fn verify_staged_inner(repo_path: &Path, opts: &VerifyOptions) -> Result<VerifyR
             "Unstaged working-tree files (only staged index blobs were scanned)".to_string(),
         ],
         unverified_reason: None,
-    })
+    };
+    if let Some(sarif_path) = opts.sarif_out.as_deref() {
+        output::write_sarif_report(&report, sarif_path)?;
+    }
+    Ok(report)
 }
 
 fn verify_in_clean_worktree(repo_path: &Path, opts: &VerifyOptions) -> Result<VerifyReport> {
@@ -712,7 +716,7 @@ fn verify_repo_inner(
         if has_added_lines {
             let committed_diff = if let Some(base) = &base_sha {
                 git.run_checked(&["diff", "-U0", "--no-renames", &format!("{base}..{head_sha}")])?
-            } else if head_sha != "UNBORN" {
+            } else if head_sha != "UNBORN" && !is_shallow_boundary_commit(&git, &head_sha) {
                 git.run_checked(&["show", "--format=", "-U0", "--no-renames", &head_sha])?
             } else {
                 String::new()
@@ -767,6 +771,9 @@ fn verify_repo_inner(
             unverified_reason: Some(reason.clone()),
         };
         output::record_unverified_audit(&repo_root, &report)?;
+        if let Some(sarif_path) = opts.sarif_out.as_deref() {
+            output::write_sarif_report(&report, sarif_path)?;
+        }
         return Ok(report);
     }
 
@@ -871,6 +878,8 @@ fn verify_repo_inner(
 
     if opts.ci_mode {
         output::emit_ci_outputs(&report, opts.sarif_out.as_deref())?;
+    } else if let Some(sarif_path) = opts.sarif_out.as_deref() {
+        output::write_sarif_report(&report, sarif_path)?;
     }
 
     Ok(report)
@@ -1105,6 +1114,24 @@ fn collect_nul_paths(git: &GitRunner, args: &[&str], out: &mut BTreeSet<String>)
     Ok(())
 }
 
+fn is_shallow_boundary_commit(git: &GitRunner, head_sha: &str) -> bool {
+    if head_sha == "UNBORN" {
+        return false;
+    }
+    let is_shallow = git
+        .run_raw(&["rev-parse", "--is-shallow-repository"])
+        .is_ok_and(|out| {
+            out.status_code == 0 && String::from_utf8_lossy(&out.stdout).trim() == "true"
+        });
+    if !is_shallow {
+        return false;
+    }
+    let has_parent = git
+        .run_raw(&["rev-parse", "--verify", "--quiet", &format!("{head_sha}^")])
+        .is_ok_and(|out| out.status_code == 0);
+    !has_parent
+}
+
 fn collect_custom_rule_paths(
     git: &GitRunner,
     base_sha: Option<&str>,
@@ -1116,7 +1143,7 @@ fn collect_custom_rule_paths(
     if let Some(base) = base_sha {
         let range = format!("{base}..{head_sha}");
         collect_nul_paths(git, &["diff", "--name-only", "-z", "--no-renames", &range], &mut paths)?;
-    } else if head_sha != "UNBORN" {
+    } else if head_sha != "UNBORN" && !is_shallow_boundary_commit(git, head_sha) {
         collect_nul_paths(
             git,
             &["show", "--format=", "--name-only", "-z", "--no-renames", head_sha],
