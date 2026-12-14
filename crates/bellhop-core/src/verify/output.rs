@@ -93,15 +93,20 @@ pub(super) fn record_unverified_audit(repo_root: &Path, report: &VerifyReport) -
     Ok(())
 }
 
+pub(super) fn write_sarif_report(report: &VerifyReport, path: &Path) -> Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    let sarif = build_sarif_json(report);
+    std::fs::write(path, serde_json::to_string_pretty(&sarif).unwrap())?;
+    Ok(())
+}
+
 pub(super) fn emit_ci_outputs(report: &VerifyReport, sarif_out: Option<&Path>) -> Result<()> {
     if let Some(path) = sarif_out {
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent)?;
-        }
-        let sarif = build_sarif_json(report);
-        std::fs::write(path, serde_json::to_string_pretty(&sarif).unwrap())?;
+        write_sarif_report(report, path)?;
     }
 
     if let Ok(summary_path) = std::env::var("GITHUB_STEP_SUMMARY")

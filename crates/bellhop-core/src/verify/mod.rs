@@ -480,7 +480,7 @@ fn verify_staged_inner(repo_path: &Path, opts: &VerifyOptions) -> Result<VerifyR
         VerifyStatus::Blocked => 2,
     };
 
-    Ok(VerifyReport {
+    let report = VerifyReport {
         schema: VERIFY_JSON_SCHEMA_ID.to_string(),
         schema_version: VERIFY_JSON_SCHEMA_VERSION,
         tool_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -505,7 +505,11 @@ fn verify_staged_inner(repo_path: &Path, opts: &VerifyOptions) -> Result<VerifyR
             "Unstaged working-tree files (only staged index blobs were scanned)".to_string(),
         ],
         unverified_reason: None,
-    })
+    };
+    if let Some(sarif_path) = opts.sarif_out.as_deref() {
+        output::write_sarif_report(&report, sarif_path)?;
+    }
+    Ok(report)
 }
 
 fn verify_in_clean_worktree(repo_path: &Path, opts: &VerifyOptions) -> Result<VerifyReport> {
@@ -697,12 +701,15 @@ fn verify_repo_inner(
         )?;
     }
     if !cfg.custom_rules.is_empty() {
+        let skip_head_show =
+            base_sha.is_none() && is_shallow_boundary_commit(&git, &head_sha)?;
         let custom_paths = collect_custom_rule_paths(
             &git,
             base_sha.as_deref(),
             &head_sha,
             &dirty_files,
             opts.allow_dirty,
+            skip_head_show,
         )?;
         let has_added_lines = cfg
             .custom_rules
@@ -712,7 +719,7 @@ fn verify_repo_inner(
         if has_added_lines {
             let committed_diff = if let Some(base) = &base_sha {
                 git.run_checked(&["diff", "-U0", "--no-renames", &format!("{base}..{head_sha}")])?
-            } else if head_sha != "UNBORN" {
+            } else if head_sha != "UNBORN" && !skip_head_show {
                 git.run_checked(&["show", "--format=", "-U0", "--no-renames", &head_sha])?
             } else {
                 String::new()
@@ -767,6 +774,9 @@ fn verify_repo_inner(
             unverified_reason: Some(reason.clone()),
         };
         output::record_unverified_audit(&repo_root, &report)?;
+        if let Some(sarif_path) = opts.sarif_out.as_deref() {
+            output::write_sarif_report(&report, sarif_path)?;
+        }
         return Ok(report);
     }
 
@@ -871,6 +881,8 @@ fn verify_repo_inner(
 
     if opts.ci_mode {
         output::emit_ci_outputs(&report, opts.sarif_out.as_deref())?;
+    } else if let Some(sarif_path) = opts.sarif_out.as_deref() {
+        output::write_sarif_report(&report, sarif_path)?;
     }
 
     Ok(report)
@@ -1105,18 +1117,44 @@ fn collect_nul_paths(git: &GitRunner, args: &[&str], out: &mut BTreeSet<String>)
     Ok(())
 }
 
+fn is_shallow_boundary_commit(git: &GitRunner, head_sha: &str) -> Result<bool> {
+    if head_sha == "UNBORN" {
+        return Ok(false);
+    }
+    let raw = git.run_checked(&["rev-parse", "--git-path", "shallow"])?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(false);
+    }
+    let path = std::path::PathBuf::from(trimmed);
+    let shallow_path = if path.is_absolute() {
+        path
+    } else {
+        git.repo_root().join(path)
+    };
+    let contents = match std::fs::read_to_string(&shallow_path) {
+        Ok(c) => c,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e.into()),
+    };
+    Ok(contents
+        .lines()
+        .any(|line| line.trim().eq_ignore_ascii_case(head_sha)))
+}
+
 fn collect_custom_rule_paths(
     git: &GitRunner,
     base_sha: Option<&str>,
     head_sha: &str,
     dirty_files: &[String],
     allow_dirty: bool,
+    skip_head_show: bool,
 ) -> Result<Vec<String>> {
     let mut paths = BTreeSet::new();
     if let Some(base) = base_sha {
         let range = format!("{base}..{head_sha}");
         collect_nul_paths(git, &["diff", "--name-only", "-z", "--no-renames", &range], &mut paths)?;
-    } else if head_sha != "UNBORN" {
+    } else if head_sha != "UNBORN" && !skip_head_show {
         collect_nul_paths(
             git,
             &["show", "--format=", "--name-only", "-z", "--no-renames", head_sha],

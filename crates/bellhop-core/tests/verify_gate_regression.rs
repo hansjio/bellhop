@@ -1293,3 +1293,276 @@ remediation = "Remove restricted.txt changes."
         rep2.hard_blocks
     );
 }
+
+#[test]
+fn sarif_output_written_without_ci_for_rules_only_and_staged() {
+    let repo = TestRepo::new("");
+    std::fs::create_dir_all(repo.root().join("tests")).unwrap();
+    std::fs::write(repo.root().join("tests/test_sample.js"), "it('ok', () => {});\n").unwrap();
+    repo.commit_all("initial");
+
+    // 1. Non-CI `--rules-only --allow-dirty --sarif` writes SARIF.
+    std::fs::write(
+        repo.root().join("tests/test_sample.js"),
+        "it.only('focused', () => {});\n",
+    )
+    .unwrap();
+    let sarif_rules_only = repo.root().join(".bellhop/out/rules-only.sarif");
+    let mut opts = repo.default_opts();
+    opts.rules_only = true;
+    opts.allow_dirty = true;
+    opts.ci_mode = false;
+    opts.sarif_out = Some(sarif_rules_only.clone());
+    let rep1 = verify_repo(repo.root(), &opts).unwrap();
+    assert_eq!(rep1.status, VerifyStatus::Blocked);
+    let sarif1: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&sarif_rules_only).unwrap()).unwrap();
+    assert_eq!(sarif1["version"], "2.1.0");
+    assert!(
+        sarif1["runs"][0]["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["ruleId"] == "js_test_only_focused"),
+        "sarif1={sarif1}"
+    );
+
+    // 2. Non-CI `--staged --sarif` also writes SARIF.
+    assert!(
+        std::process::Command::new("git")
+            .args(["add", "tests/test_sample.js"])
+            .current_dir(repo.root())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let sarif_staged = repo.root().join(".bellhop/out/staged.sarif");
+    let mut staged_opts = repo.default_opts();
+    staged_opts.rules_only = true;
+    staged_opts.staged = true;
+    staged_opts.ci_mode = false;
+    staged_opts.sarif_out = Some(sarif_staged.clone());
+    let rep2 = verify_repo(repo.root(), &staged_opts).unwrap();
+    assert_eq!(rep2.status, VerifyStatus::Blocked);
+    let sarif2: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&sarif_staged).unwrap()).unwrap();
+    assert_eq!(sarif2["version"], "2.1.0");
+    assert!(
+        sarif2["runs"][0]["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["ruleId"] == "js_test_only_focused"),
+        "sarif2={sarif2}"
+    );
+
+    // 3. Human-TTY `--unverified --sarif` writes SARIF, preserves audit, and exits 0.
+    let sarif_unverified = repo.root().join(".bellhop/out/unverified.sarif");
+    let mut unverified_opts = repo.default_opts();
+    unverified_opts.allow_dirty = true;
+    unverified_opts.is_human_tty = true;
+    unverified_opts.unverified_reason = Some("manual dogfood override".to_string());
+    unverified_opts.sarif_out = Some(sarif_unverified.clone());
+    let rep3 = verify_repo(repo.root(), &unverified_opts).unwrap();
+    assert_eq!(rep3.status, VerifyStatus::Unverified);
+    assert_eq!(rep3.exit_code, 0);
+    assert!(repo.root().join(".bellhop/unverified-audit.jsonl").is_file());
+    let sarif3: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&sarif_unverified).unwrap()).unwrap();
+    assert_eq!(sarif3["version"], "2.1.0");
+}
+
+#[test]
+fn custom_rules_skip_shallow_boundary_root_without_base() {
+    let origin = TestRepo::new("");
+    std::fs::create_dir_all(origin.root().join("src")).unwrap();
+    std::fs::write(
+        origin.root().join("src/existing.js"),
+        "console.log('historical');\n",
+    )
+    .unwrap();
+    std::fs::write(origin.root().join("src/new_edit.js"), "export const x = 1;\n").unwrap();
+    std::fs::write(
+        origin.root().join(".bellhop.toml"),
+        r#"
+schema_version = 1
+
+[[custom_rules]]
+rule_id = "custom.no_debug_print"
+severity = "advisory"
+match_scope = "added_lines"
+include = ["**/*.js"]
+pattern = 'console\.log\('
+message = "Debug print in added lines."
+remediation = "Remove console.log."
+
+[[custom_rules]]
+rule_id = "custom.existing_path"
+severity = "advisory"
+match_scope = "changed_paths"
+pattern = 'existing\.js$'
+message = "existing.js touched."
+remediation = "Avoid touching existing.js."
+"#,
+    )
+    .unwrap();
+    origin.commit_all("c1");
+    std::fs::write(origin.root().join("src/new_edit.js"), "export const x = 2;\n").unwrap();
+    origin.commit_all("c2");
+
+    let shallow_parent = tempfile::tempdir().unwrap();
+    let shallow_root = shallow_parent.path().join("shallow");
+    assert!(
+        std::process::Command::new("git")
+            .args(["clone", "--depth", "1", "--no-local"])
+            .arg(origin.root())
+            .arg(&shallow_root)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let is_shallow = std::process::Command::new("git")
+        .args(["rev-parse", "--is-shallow-repository"])
+        .current_dir(&shallow_root)
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&is_shallow.stdout).trim(),
+        "true",
+        "test requires an actual shallow clone"
+    );
+
+    // Modify only src/new_edit.js cleanly; unmodified src/existing.js must NOT be flagged.
+    std::fs::write(shallow_root.join("src/new_edit.js"), "export const x = 3;\n").unwrap();
+    let opts = VerifyOptions {
+        rules_only: true,
+        allow_dirty: true,
+        ..Default::default()
+    };
+    let rep = verify_repo(&shallow_root, &opts).unwrap();
+    assert_eq!(rep.status, VerifyStatus::Passed, "hard_blocks={:?}", rep.hard_blocks);
+    assert!(
+        !rep.advisories
+            .iter()
+            .any(|a| a.rule_id == "custom.no_debug_print" || a.rule_id == "custom.existing_path"),
+        "shallow root commit should not trigger custom_rules on unmodified files: {:?}",
+        rep.advisories
+    );
+
+    // Dirty matching edit in shallow repo MUST still trigger custom_rules (while existing.js stays unflagged).
+    std::fs::write(
+        shallow_root.join("src/new_edit.js"),
+        "console.log('new_dirty');\n",
+    )
+    .unwrap();
+    let dirty_rep = verify_repo(&shallow_root, &opts).unwrap();
+    assert!(
+        dirty_rep
+            .advisories
+            .iter()
+            .any(|a| a.rule_id == "custom.no_debug_print" && a.file.as_deref() == Some("src/new_edit.js")),
+        "dirty edit in shallow repo should still fire custom_rules: {:?}",
+        dirty_rep.advisories
+    );
+    assert!(
+        !dirty_rep
+            .advisories
+            .iter()
+            .any(|a| a.file.as_deref() == Some("src/existing.js")),
+        "unmodified shallow root file must still be skipped: {:?}",
+        dirty_rep.advisories
+    );
+
+    // Genuine orphan root commit inside a shallow repo MUST NOT be skipped.
+    assert!(
+        std::process::Command::new("git")
+            .args(["checkout", "--orphan", "orphan-root"])
+            .current_dir(&shallow_root)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        std::process::Command::new("git")
+            .args(["rm", "-rf", "--quiet", "."])
+            .current_dir(&shallow_root)
+            .status()
+            .unwrap()
+            .success()
+    );
+    std::fs::create_dir_all(shallow_root.join("src")).unwrap();
+    std::fs::write(
+        shallow_root.join("src/existing.js"),
+        "console.log('orphan');\n",
+    )
+    .unwrap();
+    std::fs::write(
+        shallow_root.join(".bellhop.toml"),
+        r#"
+schema_version = 1
+
+[[custom_rules]]
+rule_id = "custom.no_debug_print"
+severity = "advisory"
+match_scope = "added_lines"
+include = ["**/*.js"]
+pattern = 'console\.log\('
+message = "Debug print in added lines."
+remediation = "Remove console.log."
+
+[[custom_rules]]
+rule_id = "custom.existing_path"
+severity = "advisory"
+match_scope = "changed_paths"
+pattern = 'existing\.js$'
+message = "existing.js touched."
+remediation = "Avoid touching existing.js."
+"#,
+    )
+    .unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .args(["add", "-A"])
+            .current_dir(&shallow_root)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        std::process::Command::new("git")
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@localhost",
+                "commit",
+                "-m",
+                "orphan root",
+            ])
+            .current_dir(&shallow_root)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let orphan_opts = VerifyOptions {
+        rules_only: true,
+        ..Default::default()
+    };
+    let orphan_rep = verify_repo(&shallow_root, &orphan_opts).unwrap();
+    assert!(
+        orphan_rep
+            .advisories
+            .iter()
+            .any(|a| a.rule_id == "custom.no_debug_print"),
+        "genuine orphan root should fire added_lines custom_rules: {:?}",
+        orphan_rep.advisories
+    );
+    assert!(
+        orphan_rep
+            .advisories
+            .iter()
+            .any(|a| a.rule_id == "custom.existing_path"),
+        "genuine orphan root should fire changed_paths custom_rules: {:?}",
+        orphan_rep.advisories
+    );
+}
