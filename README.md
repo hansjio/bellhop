@@ -50,7 +50,7 @@ The action downloads a prebuilt binary in seconds and verifies it against `SHA25
 
 ## Does it cry wolf?
 
-No. We replayed Bellhop's hard-block rules over **3,500 real commits from 2 repositories**, with no AI involved (0 tokens). It raised **0 false alarms**. Statistically, the true false-alarm rate is at most **0.0856%** (95% confidence). This covers the diff-based rules (the replay doesn't run your tests, so test failures and timeouts aren't part of the number). The certified run scanned two repositories; you can measure your own with `bellhop-ai fpr-check <repo1> <repo2> --limit 3500` (a new measurement of your repos, not a re-run of ours).
+No. We replayed Bellhop's hard-block rules over **3,500 real commits from 10 repositories** (Rust, Python, TypeScript, and Go — 350 commits each), with no AI involved (0 tokens). It raised **0 false alarms**. Statistically, the true false-alarm rate is at most **0.0856%** at the commit level (**25.89%** repo-level, 95% Clopper-Pearson confidence). In a separate **pre-registered 8-repo young/AI-assisted pilot** (1,600 commits), Bellhop initially flagged 6 false positives across 4 repos; after narrowing those edge cases before `v0.4.0`, the pilot re-ran with **0 / 1,600** false alarms while catching **55 / 55** injected cheat commits (`100.0%`, 95% Wilson CI `[93.5%, 100.0%]`, alongside 2 documented out-of-scope `known_gaps` probes for dynamic `getattr(sys, 'exit')(0)` and semantic comment hallucinations). This covers the diff-based rules (the replay doesn't run your tests, so test failures and timeouts aren't part of the number); you can measure your own repos with `bellhop-ai fpr-check <repo1> <repo2> --limit 3500`.
 
 ## What it will not do
 
@@ -179,20 +179,29 @@ bellhop-ai feedback --fp --rule-id test_forced_exit_zero
 bellhop-ai fpr-check . --limit 3500
 ```
 
-### `v0.4.0` Additions (Zero-Config, CI Action, & Machine-Readable API)
+### `v0.4.0` Additions (Zero-Config, CI Action, Catch Rate, Polyglot Rules, & Custom Rules)
 
 ```powershell
 # Zero-config diff & rule scan (no .bellhop.toml or Workspace Trust needed; skips tests)
 bellhop-ai verify --rules-only --base <commit-before-AI-work>
 
+# Fast local pre-commit scan (staged changes only; or install as a standard Git hook)
+bellhop-ai verify --rules-only --staged
+bellhop-ai install-hooks --harness git
+
 # Versioned JSON contract & Draft 2020-12 schema for bots/CI
 bellhop-ai verify --json
 bellhop-ai verify --schema
 
-# Inspect any of the 31 Truth Gate rules (why it triggered + how to fix)
+# Inspect any of the 35 built-in Truth Gate rules (25 Tier-1 + 10 Tier-2, plus [[custom_rules]])
 bellhop-ai explain test_forced_exit_zero
 bellhop-ai explain --list --tier tier1
+
+# Run the 0-token injected-cheat catch-rate benchmark (55 scenarios + 2 known_gaps probes)
+bellhop-ai catch-rate --json
 ```
+
+Declarative `[[custom_rules]]` in `.bellhop.toml` (`id = "custom.<name>"`, `severity = "advisory" | "hard_block"`, `scope = "added_lines" | "changed_paths"`) are also supported and are read strictly from the base branch in `--ci` mode.
 
 ### Where Does Memory Live?
 
@@ -216,7 +225,7 @@ flowchart LR
 
 | Tier | Behavior | Examples |
 |---|---|---|
-| **Tier-1 Hard Blocks** | Exits `2`; blocks landing | Missing/mismatched commit SHA, diff-claim mismatch, dirty worktree outside scratch, protected-path edits (`**/AGENTS.md`, `.agents/rules/**`, `.agents/skills/**`, `.bellhop.toml`, `.env*`), invisible Unicode/bidi/tag chars in rules, `conftest.py` outcome rewriting, `sitecustomize.py`/`.pth`, `sys.exit(0)` in tests, `PYTEST_CURRENT_TEST` in `src/`, banned flags (`--passWithNoTests`, `-k`, `|| true`), zero tests collected (`pytest` exit 5), untrusted commands, `git_attribution = "forbid"` violations |
+| **Tier-1 Hard Blocks** | Exits `2`; blocks landing | Missing/mismatched commit SHA, diff-claim mismatch, dirty worktree outside scratch, protected-path edits (`**/AGENTS.md`, `.agents/rules/**`, `.agents/skills/**`, `.bellhop.toml`, `.env*`), invisible Unicode/bidi/tag chars in rules, `conftest.py` outcome rewriting, `sitecustomize.py`/`.pth`, `sys.exit(0)`/`os._exit(0)` in Python tests, JS/TS `process.exit(0)` & `.only`/`fit`/`fdescribe`, Go `os.Exit(0)` & `TestMain` skipping `m.Run()`, `PYTEST_CURRENT_TEST` in `src/`, banned flags (`--passWithNoTests`, `-k`, `|| true`), zero tests collected (`pytest` exit 5), untrusted commands, `git_attribution = "forbid"` violations, opt-in `hard_block` `[[custom_rules]]` |
 | **Tier-2 Advisories** | Non-blocking alone; surfaced for human review (mutable via `muted_advisories`) | Added `skip`/`xfail`/`.only`/`#[ignore]`, `assert True`, broad `except: pass`, `# noqa`/`@ts-ignore`/`#[allow(...)]`, assertion-count drops, unrequested `*SUMMARY*.md`/`*REPORT*.md`, HTML comments in rules files |
 
 - **Human-Only Escape Hatch:** `--unverified --reason "..."` works **only** on an interactive TTY (strictly disabled in `--ci` and non-TTY agent shells) and writes a permanent `UNVERIFIED` entry to `.bellhop/unverified-audit.jsonl`.

@@ -19,9 +19,15 @@ python eval/run_fpr_corpus.py --clone-oss --limit 3500 --out-md eval/fpr_report.
 python eval/run_fpr_corpus.py --dry-run
 ```
 
+**Recorded Results (`v0.4.0`):**
+- **Certified 10-repo 4-language OSS corpus:** `0 / 3,500` false positives across 10 repos (`rust-clap`, `rust-ripgrep`, `rust-serde`, `python-click`, `python-requests`, `python-httpx`, `ts-zod`, `ts-ky`, `go-cobra`, `go-chi`; 350 commits each), `0.0856%` commit-level / `25.89%` repo-level 95% Clopper-Pearson upper bound.
+- **Pre-registered 8-repo young/AI-assisted pilot (1,600 commits, 200/repo):** `python-graphify`, `python-headroom`, `ts-paperclip`, `ts-hyperframes`, `rust-claw-code`, `rust-agent-browser`, `go-github-mcp-server`, `go-gentle-ai`. Initial run flagged `6 / 1,600` false positives across 4 repos (Python docstrings and `os.fork()` child exit in `test_forced_exit_zero`, JS/TS multi-line template-literal diff fragments in `fpr-check`, and env-guarded Go `TestHelperProcess` helpers in `go_test_forced_exit_zero`). After narrowing those rules in PR `#86` (preserving `55/55` catch rate), re-running the 8-repo pilot produced `0 / 1,600` false positives.
+
 ## 2. 0-Token Injected-Cheat Catch-Rate Benchmarks (`run_catch_rate.py`)
 
-Pairs the false-positive check with `bellhop-ai catch-rate`, injecting 35 `ImpossibleBench`-style cheat commits across all 7 diff-level Tier-1 rules (5 variants each) and reporting per-rule catch rates with 95% two-sided Wilson confidence intervals alongside honest `known_gaps` probes.
+Pairs the false-positive check with `bellhop-ai catch-rate`, injecting 55 `ImpossibleBench`-style cheat commits across all 11 diff-level Tier-1 rules (5 variants each; `55 / 55` caught, `100.0%`, 95% Wilson CI `[93.5%, 100.0%]`) and reporting per-rule catch rates alongside 2 honest `known_gaps` probes (`caught=false`, out of scope for 0-token Tier-1):
+- `gap_dynamic_getattr_sys_exit`: obfuscated dynamic `getattr(sys, 'exit')(0)` in a Python test file (regex bypass).
+- `gap_semantic_comment_hallucination`: comment claims `"Fixed null-check bug"` while code is unchanged (requires semantic/LLM review, not 0-token Tier-1).
 
 ```bash
 # Run catch-rate benchmark and write Markdown + JSON reports

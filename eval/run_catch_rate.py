@@ -82,11 +82,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.dry_run:
         lo_5, hi_5 = wilson_ci_95(5, 5)
-        lo_35, hi_35 = wilson_ci_95(35, 35)
+        lo_55, hi_55 = wilson_ci_95(55, 55)
         summary = {
             "dry_run": True,
             "wilson_95_5_of_5": [round(lo_5, 4), round(hi_5, 4)],
-            "wilson_95_35_of_35": [round(lo_35, 4), round(hi_35, 4)],
+            "wilson_95_55_of_55": [round(lo_55, 4), round(hi_55, 4)],
         }
         print(json.dumps(summary, indent=2))
         return 0
