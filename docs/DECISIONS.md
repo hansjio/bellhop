@@ -1,7 +1,7 @@
 # Bellhop Architecture Decisions & Living Log
 
 > **Purpose:** Single human-readable source of truth capturing all locked decisions, rejected alternatives, explicit non-goals, and open questions—cross-referenced to [RESEARCH_SYNTHESIS.md](RESEARCH_SYNTHESIS.md) and [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md) so decisions never remain trapped in chat history.
-> **Last updated:** 2026-12-13
+> **Last updated:** 2026-12-16
 
 ---
 
@@ -74,6 +74,11 @@
   - *Timeless / slow-changing:* Deterministic safety & workflow primitives (isolated worktrees, SHA-256 Workspace Trust, host-run tests, `<2 KB` deterministic handoffs, cross-family structural separation).
   - *Time-sensitive / fast-decaying:* Prompt-sensitivity findings (e.g., older-generation framing/proficiency degradation), context-file bloat thresholds, per-role `(model, effort)` recommendations, CLI hook schemas, and subscription perk tables (`perks.toml`).
 - **Anti-staleness rule:** Stamp every time-sensitive assumption with `verified_date`, keep opinionated heuristics toggleable/overridable in config rather than hardcoded forever, and continuously re-validate assumptions against live empirical runs (`v0.3` local `history.jsonl` and `Harbor` ablations) instead of treating past studies or user reports as permanent truth.
+
+### D10. Public Launch Parked After Bot-PR Yield Pilot (2026-12-16)
+- **Decision:** Park public launch, public GitHub Action distribution, and `v0.4.0`/`v1` release tags; keep Bellhop strictly as a personal local sidecar (`bellhop-ai 0.4.0` installed locally). Leave open Issues `#65` and `#66` parked.
+- **Why:** Across `5,100` committed OSS commits (`3,500` established + `1,600` AI-assisted) and a `328`-PR (`1,278` counted commits; `27` Codex PRs inferred via `head:codex/`, initial `--limit len(pr_shas)` replay before explicit per-SHA hardening) coding-agent yield pilot (`eval/run_bot_pr_yield.py` across merged and closed-unmerged Copilot, Devin, and Codex PRs), Bellhop found **`0` confirmed real test-cheating commits** (`1 / 328` raw hit in `caiotheodoro/cyclegraph#50` was an intentional `LieStr` test fixture). That falls below the pre-registered `< 1.0%` **PARK** threshold (`GO` required `>= 10` confirmed TPs across `>= 2.0%` of PRs).
+- **If ever revisited:** Live registry checks (`2026-12-16`) confirmed `bellhop-gate` is free across `crates.io`, `PyPI`, `npm`, and `Homebrew` as a clean non-AI package/CLI name.
 
 ### D9. `v0.3.0` Architecture & Cut Line (Synthesized 2026-12-10)
 - Consolidated from [V03_RESEARCH_SYNTHESIS.md](V03_RESEARCH_SYNTHESIS.md); all 7 choices below are locked for `v0.3.0`:
