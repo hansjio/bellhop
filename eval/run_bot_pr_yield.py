@@ -47,11 +47,8 @@ def resolve_bellhop_cmd(explicit: str | None) -> list[str]:
 
 def _force_remove_readonly(func, path, exc_info=None):
     del exc_info
-    try:
-        os.chmod(path, stat.S_IWRITE)
-        func(path)
-    except OSError:
-        pass
+    os.chmod(path, stat.S_IWRITE)
+    func(path)
 
 
 def safe_rmtree(path: Path) -> None:
@@ -340,7 +337,14 @@ def evaluate_pr(
                 timeout=15,
             )
             if rev_proc.returncode != 0:
-                continue
+                return {
+                    **base_record,
+                    "pr_commit_count": len(pr_shas),
+                    "commits_checked": commits_checked,
+                    "status": "fetch_failed",
+                    "reason": f"rev-list failed for {sha[:7]}: {rev_proc.stderr.strip()[:250]}",
+                    "hits": [],
+                }
             parents = rev_proc.stdout.strip().split()
             # Skip merge commits (3+ tokens) and root commits without parent (1 token)
             if len(parents) != 2:
@@ -386,6 +390,16 @@ def evaluate_pr(
                         "diff_excerpt": extract_diff_excerpt(tmp_dir, sha, files),
                     }
                 )
+
+        if commits_checked == 0:
+            return {
+                **base_record,
+                "pr_commit_count": len(pr_shas),
+                "commits_checked": 0,
+                "status": "skipped",
+                "reason": "no non-merge commits in PR",
+                "hits": [],
+            }
 
         return {
             **base_record,
