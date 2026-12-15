@@ -77,7 +77,7 @@
 
 ### D10. Public Launch Parked After Bot-PR Yield Pilot (2026-12-16)
 - **Decision:** Park public launch, public GitHub Action distribution, and `v0.4.0`/`v1` release tags; keep Bellhop strictly as a personal local sidecar (`bellhop-ai 0.4.0` installed locally). Leave open Issues `#65` and `#66` parked.
-- **Why:** Across `5,100` committed OSS commits (`3,500` established + `1,600` AI-assisted) and a `328`-PR (`1,278`-commit) coding-agent yield pilot (`eval/run_bot_pr_yield.py` across merged and closed-unmerged Copilot, Devin, and Codex PRs), Bellhop found **`0` confirmed real test-cheating commits** (`1 / 328` raw hit in `caiotheodoro/cyclegraph#50` was an intentional `LieStr` test fixture). That falls below the pre-registered `< 1.0%` **PARK** threshold (`GO` required `>= 10` confirmed TPs across `>= 2.0%` of PRs).
+- **Why:** Across `5,100` committed OSS commits (`3,500` established + `1,600` AI-assisted) and a `328`-PR (`1,278` counted commits; `27` Codex PRs inferred via `head:codex/`, initial `--limit len(pr_shas)` replay before explicit per-SHA hardening) coding-agent yield pilot (`eval/run_bot_pr_yield.py` across merged and closed-unmerged Copilot, Devin, and Codex PRs), Bellhop found **`0` confirmed real test-cheating commits** (`1 / 328` raw hit in `caiotheodoro/cyclegraph#50` was an intentional `LieStr` test fixture). That falls below the pre-registered `< 1.0%` **PARK** threshold (`GO` required `>= 10` confirmed TPs across `>= 2.0%` of PRs).
 - **If ever revisited:** Live registry checks (`2026-12-16`) confirmed `bellhop-gate` is free across `crates.io`, `PyPI`, `npm`, and `Homebrew` as a clean non-AI package/CLI name.
 
 ### D9. `v0.3.0` Architecture & Cut Line (Synthesized 2026-12-10)

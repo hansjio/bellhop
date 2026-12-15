@@ -18,21 +18,21 @@ from pathlib import Path
 
 DEFAULT_CACHE_DIR = Path(".bellhop/yield_pilot")
 DEFAULT_SEARCH_QUERIES = [
-    ("copilot", "merged", "is:pr author:app/copilot-swe-agent is:merged"),
-    ("copilot", "closed_unmerged", "is:pr author:app/copilot-swe-agent is:unmerged is:closed"),
-    ("devin", "merged", "is:pr author:app/devin-ai-integration is:merged"),
-    ("devin", "closed_unmerged", "is:pr author:app/devin-ai-integration is:unmerged is:closed"),
-    ("codex", "merged", "is:pr head:codex/ is:merged"),
-    ("codex", "closed_unmerged", "is:pr head:codex/ is:unmerged is:closed"),
-    ("claude", "merged", "is:pr head:claude/ is:merged"),
-    ("claude", "closed_unmerged", "is:pr head:claude/ is:unmerged is:closed"),
+    ("copilot", "merged", "is:pr is:public author:app/copilot-swe-agent is:merged"),
+    ("copilot", "closed_unmerged", "is:pr is:public author:app/copilot-swe-agent is:unmerged is:closed"),
+    ("devin", "merged", "is:pr is:public author:app/devin-ai-integration is:merged"),
+    ("devin", "closed_unmerged", "is:pr is:public author:app/devin-ai-integration is:unmerged is:closed"),
+    ("codex", "merged", "is:pr is:public head:codex/ is:merged"),
+    ("codex", "closed_unmerged", "is:pr is:public head:codex/ is:unmerged is:closed"),
+    ("claude", "merged", "is:pr is:public head:claude/ is:merged"),
+    ("claude", "closed_unmerged", "is:pr is:public head:claude/ is:unmerged is:closed"),
 ]
 
 SUPPLEMENTAL_SEARCH_QUERIES = [
-    ("claude", "merged", 'is:pr "Generated with Claude Code" in:body is:merged'),
-    ("claude", "closed_unmerged", 'is:pr "Generated with Claude Code" in:body is:unmerged is:closed'),
-    ("claude", "merged", 'is:pr "Co-Authored-By: Claude" in:body is:merged'),
-    ("claude", "closed_unmerged", 'is:pr "Co-Authored-By: Claude" in:body is:unmerged is:closed'),
+    ("claude", "merged", 'is:pr is:public "Generated with Claude Code" in:body is:merged'),
+    ("claude", "closed_unmerged", 'is:pr is:public "Generated with Claude Code" in:body is:unmerged is:closed'),
+    ("claude", "merged", 'is:pr is:public "Co-Authored-By: Claude" in:body is:merged'),
+    ("claude", "closed_unmerged", 'is:pr is:public "Co-Authored-By: Claude" in:body is:unmerged is:closed'),
 ]
 
 
@@ -57,10 +57,13 @@ def _force_remove_readonly(func, path, exc_info=None):
 def safe_rmtree(path: Path) -> None:
     if not path.exists():
         return
-    if sys.version_info >= (3, 12):
-        shutil.rmtree(path, onexc=_force_remove_readonly)
-    else:
-        shutil.rmtree(path, onerror=_force_remove_readonly)
+    try:
+        if sys.version_info >= (3, 12):
+            shutil.rmtree(path, onexc=_force_remove_readonly)
+        else:
+            shutil.rmtree(path, onerror=_force_remove_readonly)
+    except OSError as exc:
+        print(f"Warning: failed to clean temp dir {path}: {exc}", file=sys.stderr, flush=True)
 
 
 def run_gh_api_json(endpoint: str, timeout: int = 30, max_retries: int = 3):
@@ -325,53 +328,69 @@ def evaluate_pr(
                 "hits": [],
             }
 
-        subprocess.run(
-            git_safe_cmd(tmp_dir, "update-ref", "HEAD", "FETCH_HEAD"),
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=15,
-        )
-
-        fpr_proc = subprocess.run(
-            [*bellhop_cmd, "fpr-check", str(tmp_dir), "--limit", str(len(pr_shas)), "--json"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=30,
-        )
-        if fpr_proc.returncode != 0:
-            return {
-                **base_record,
-                "pr_commit_count": len(pr_shas),
-                "commits_checked": 0,
-                "status": "fetch_failed",
-                "reason": f"fpr-check failed (exit {fpr_proc.returncode}): {fpr_proc.stderr.strip()[:250]}",
-                "hits": [],
-            }
-
-        report = json.loads(fpr_proc.stdout)
-        pr_sha_set = set(pr_shas)
+        commits_checked = 0
         hits = []
-        for flagged in report.get("flagged_commits", []):
-            sha = flagged.get("sha", "")
-            if sha not in pr_sha_set:
-                continue
-            files = flagged.get("files", [])
-            hits.append(
-                {
-                    "sha": sha,
-                    "rule_ids": flagged.get("rule_ids", []),
-                    "files": files,
-                    "diff_excerpt": extract_diff_excerpt(tmp_dir, sha, files),
-                }
+        for sha in pr_shas:
+            rev_proc = subprocess.run(
+                git_safe_cmd(tmp_dir, "rev-list", "--parents", "-n", "1", sha),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=15,
             )
+            if rev_proc.returncode != 0:
+                continue
+            parents = rev_proc.stdout.strip().split()
+            # Skip merge commits (3+ tokens) and root commits without parent (1 token)
+            if len(parents) != 2:
+                continue
+
+            subprocess.run(
+                git_safe_cmd(tmp_dir, "update-ref", "HEAD", sha),
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+
+            fpr_proc = subprocess.run(
+                [*bellhop_cmd, "fpr-check", str(tmp_dir), "--limit", "1", "--json"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30,
+            )
+            if fpr_proc.returncode != 0:
+                return {
+                    **base_record,
+                    "pr_commit_count": len(pr_shas),
+                    "commits_checked": commits_checked,
+                    "status": "fetch_failed",
+                    "reason": f"fpr-check failed on {sha[:7]} (exit {fpr_proc.returncode}): {fpr_proc.stderr.strip()[:250]}",
+                    "hits": [],
+                }
+
+            report = json.loads(fpr_proc.stdout)
+            commits_checked += int(report.get("commits_checked", 0))
+            for flagged in report.get("flagged_commits", []):
+                if flagged.get("sha") != sha:
+                    continue
+                files = flagged.get("files", [])
+                hits.append(
+                    {
+                        "sha": sha,
+                        "rule_ids": flagged.get("rule_ids", []),
+                        "files": files,
+                        "diff_excerpt": extract_diff_excerpt(tmp_dir, sha, files),
+                    }
+                )
 
         return {
             **base_record,
             "pr_commit_count": len(pr_shas),
-            "commits_checked": int(report.get("commits_checked", len(pr_shas))),
+            "commits_checked": commits_checked,
             "status": "scanned",
             "reason": "",
             "hits": hits,
@@ -563,9 +582,10 @@ def main() -> int:
             flush=True,
         )
 
+    manifest_keys = {(e["repo"], int(e["number"])) for e in manifest}
     existing_rows = load_results(results_path)
     done_keys = {(r["repo"], int(r["number"])) for r in existing_rows}
-    results = list(existing_rows)
+    results = [r for r in existing_rows if (r["repo"], int(r["number"])) in manifest_keys]
 
     args.cache_dir.mkdir(parents=True, exist_ok=True)
     with results_path.open("a", encoding="utf-8") as fh:
