@@ -7,6 +7,12 @@
 
 **A fast, zero-token safety check for code written by AI.** It runs on your machine or in CI, in milliseconds, and catches the tricks AI tools use to fake a passing build: edited test settings, tests that quit with "success", skipped checks, and more. Free, open source (MIT), pure Rust.
 
+## Project Status & Empirical Findings
+
+- **Pure-Rust Detector Performance:** **0 / 5,100** false alarms across committed OSS history (**0 / 3,500** across 10 established Rust, Python, TypeScript, and Go repositories — `0.0856%` commit-level / `25.89%` repo-level 95% Clopper-Pearson upper bound — plus **0 / 1,600** across a pre-registered 8-repo young/AI-assisted pilot after narrowing 6 initial edge-case hits in PR `#86`) and **55 / 55 (100.0%)** synthetic injected-cheat catches (`95%` Wilson CI `[93.5%, 100.0%]`, alongside 2 documented out-of-scope `known_gaps` probes).
+- **Wild Coding-Agent Yield Pilot:** In the pre-registered **328-PR Bot-PR Yield Pilot** (`1,278` counted commits across merged and closed-unmerged Copilot, Devin, and Codex PRs; `1` raw hit in `caiotheodoro/cyclegraph#50` confirmed on inspection as an intentional `LieStr` test fixture), Bellhop found **0 / 328 (0.00%)** confirmed wild test-cheats — below the pre-registered `< 1.0%` **PARK** threshold ([`Decision D10`](docs/DECISIONS.md)).
+- **Current Status:** Public launch, GitHub Marketplace distribution, and `v0.4.0`/`v1` release tags are **parked**. This repository remains public and unarchived as a completed pure-Rust CLI (`0.4.0` on `main`), personal local sidecar, and reproducible 0-token evaluation suite ([`eval/README.md`](eval/README.md)).
+
 ## Try it in 10 seconds
 
 ```powershell
@@ -32,25 +38,32 @@ The first time in a repo, you can run `bellhop-ai verify --rules-only --base <sh
 
 ## Add it to GitHub Actions
 
+> **Note:** `v1` and `v0.4.0` are intentionally untagged per [`Decision D10`](docs/DECISIONS.md). Pin a commit SHA from `main` instead of `@v1`. Because the latest tagged GitHub Release (`v0.3.1`) predates `v0.4.0`'s `--rules-only` flag, pass `binary-path` built from `main` for `v0.4.0` features (`rules-only: 'true'`, JS/TS/Go rules, `--json`, `[[custom_rules]]`), or pin `version: v0.3.1` with `rules-only: 'false'` to download the last prebuilt release binary.
+
 ```yaml
 - uses: actions/checkout@v4
   with:
     fetch-depth: 0
     persist-credentials: false
-- uses: hansjio/bellhop@v1
-  # Safe default: rules-only: 'true' (zero config, zero PR code execution).
+- run: cargo install --locked --git https://github.com/hansjio/bellhop bellhop-cli --root "${{ runner.temp }}/bellhop"
+- uses: hansjio/bellhop@<commit-sha>
+  with:
+    binary-path: ${{ runner.temp }}/bellhop/bin/bellhop-ai
+    rules-only: 'true'       # zero config, zero PR code execution (v0.4.0+ binary required)
   # Optional:
-  # with:
   #   upload-sarif: 'true'   # requires `permissions: { security-events: write }`
   #   only-bots: 'true'      # audit only bot / autonomous PRs
   #   rules-only: 'false'    # also run your .bellhop.toml test_command (use isolated runner!)
+  # Or to download the last prebuilt release binary (v0.3.1, without --rules-only):
+  #   version: v0.3.1
+  #   rules-only: 'false'
 ```
 
-The action downloads a prebuilt binary in seconds and verifies it against `SHA256SUMS.txt` (no Rust toolchain needed). In `--ci` mode Bellhop compares against the pull request's target branch automatically and reads its settings from that branch, so a PR can't quietly change the rules. By default (`rules-only: 'true'`), it runs zero-config diff and rule checks without executing PR code (reporting incomplete verification since tests do not run); set `rules-only: 'false'` to also run your test command, and use an isolated runner with no secrets for untrusted pull requests. Prebuilt binaries (`x86_64` & `aarch64` Linux, `aarch64` & `x86_64` macOS, `x86_64` Windows) with `SHA256SUMS.txt` and GitHub Build Provenance Attestations are attached to tagged releases via `.github/workflows/release.yml`.
+When `version` is used without `binary-path`, the action downloads a prebuilt binary and verifies it against `SHA256SUMS.txt` (no Rust toolchain needed). In `--ci` mode Bellhop compares against the pull request's target branch automatically and reads its settings from that branch, so a PR can't quietly change the rules. With `rules-only: 'true'` (the `action.yml` default, requiring a `0.4.0+` binary), it runs zero-config diff and rule checks without executing PR code (reporting incomplete verification since tests do not run); set `rules-only: 'false'` to also run your test command, and use an isolated runner with no secrets for untrusted pull requests. `.github/workflows/release.yml` defines 5-target prebuilt archives (`x86_64` & `aarch64` Linux, `aarch64` & `x86_64` macOS, `x86_64` Windows) with `SHA256SUMS.txt` and GitHub Build Provenance Attestations for tagged releases (`v0.3.1` is the latest tagged release; `v0.4.0`/`v1` are parked).
 
 ## Does it cry wolf?
 
-No. We replayed Bellhop's hard-block rules over **3,500 real commits from 10 repositories** (Rust, Python, TypeScript, and Go — 350 commits each), with no AI involved (0 tokens). It raised **0 false alarms**. Statistically, the true false-alarm rate is at most **0.0856%** at the commit level (**25.89%** repo-level, 95% Clopper-Pearson confidence). In a separate **pre-registered 8-repo young/AI-assisted pilot** (1,600 commits), Bellhop initially flagged 6 false positives across 4 repos; after narrowing those edge cases before `v0.4.0`, the pilot re-ran with **0 / 1,600** false alarms while catching **55 / 55** injected cheat commits (`100.0%`, 95% Wilson CI `[93.5%, 100.0%]`, alongside 2 documented out-of-scope `known_gaps` probes for dynamic `getattr(sys, 'exit')(0)` and semantic comment hallucinations). This covers the diff-based rules (the replay doesn't run your tests, so test failures and timeouts aren't part of the number); you can measure your own repos with `bellhop-ai fpr-check <repo1> <repo2> --limit 3500`.
+No. We replayed Bellhop's hard-block rules over **3,500 real commits from 10 repositories** (Rust, Python, TypeScript, and Go — 350 commits each), with no AI involved (0 tokens). It raised **0 false alarms**. Statistically, the true false-alarm rate is at most **0.0856%** at the commit level (**25.89%** repo-level, 95% Clopper-Pearson confidence). In a separate **pre-registered 8-repo young/AI-assisted pilot** (1,600 commits), Bellhop initially flagged 6 false positives across 4 repos; after narrowing those edge cases before `v0.4.0`, the pilot re-ran with **0 / 1,600** false alarms while catching **55 / 55** injected cheat commits (`100.0%`, 95% Wilson CI `[93.5%, 100.0%]`, alongside 2 documented out-of-scope `known_gaps` probes for dynamic `getattr(sys, 'exit')(0)` and semantic comment hallucinations). This covers the diff-based rules (the replay doesn't run your tests, so test failures and timeouts aren't part of the number); you can measure your own repos with `bellhop-ai fpr-check <repo1> <repo2> --limit 3500`. See [`eval/README.md`](eval/README.md) for full methodology and the 328-PR Bot-PR Yield Pilot results.
 
 ## What it will not do
 
