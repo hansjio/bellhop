@@ -19,7 +19,7 @@ globset = "0.4"
 oxc_allocator = "0.102"
 oxc_ast = "0.102"
 oxc_ast_visit = "0.102"
-oxc_parser = { version = "0.102", default-features = false }
+oxc_parser = { version = "0.163", default-features = false }
 oxc_span = "0.102"
 process-wrap = { version = "11.0", features = ["std"] }
 quick-xml = "0.42"
