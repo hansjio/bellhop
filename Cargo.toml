@@ -17,7 +17,7 @@ clap = { version = "4.6", features = ["derive"] }
 dunce = "1.0"
 globset = "0.4"
 oxc_allocator = "0.102"
-oxc_ast = "0.102"
+oxc_ast = "0.163"
 oxc_ast_visit = "0.102"
 oxc_parser = { version = "0.102", default-features = false }
 oxc_span = "0.102"
