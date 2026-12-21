@@ -81,7 +81,11 @@ pub fn install_hooks(opts: &InstallHooksOptions) -> Result<InstallHooksReport> {
             continue;
         }
         let cfg_path = target_config_path(harness, opts.scope, repo_root.as_deref())?;
-        let desired = desired_hooks_for_harness(harness, &bin_str);
+        let harness_bin = match harness {
+            HookHarness::Claude => format_claude_command_binary(&bin_path)?,
+            _ => bin_str.clone(),
+        };
+        let desired = desired_hooks_for_harness(harness, &harness_bin);
         let events: Vec<String> = desired.iter().map(|(e, _)| (*e).to_string()).collect();
 
         let existing_raw = if cfg_path.is_file() {
@@ -180,6 +184,64 @@ fn format_command_binary(path: &Path) -> String {
         format!("\"{s}\"")
     } else {
         s.into_owned()
+    }
+}
+
+fn looks_like_windows_path(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    s.starts_with(r"\\")
+        || (bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'\\' | b'/'))
+}
+
+fn format_claude_command_binary(path: &Path) -> Result<String> {
+    let raw = path.to_string_lossy();
+    let normalized = if cfg!(windows) || looks_like_windows_path(&raw) {
+        let stripped = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+            format!("//{unc}")
+        } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+            rest.to_string()
+        } else {
+            raw.into_owned()
+        };
+        stripped.replace('\\', "/")
+    } else {
+        raw.into_owned()
+    };
+    if normalized
+        .chars()
+        .any(|c| matches!(c, '$' | '`' | '"' | '\r' | '\n'))
+    {
+        return Err(BellhopError::Config(format!(
+            "Claude hook binary path '{normalized}' contains shell-unsafe characters (`$`, `` ` ``, `\"`, or newline); install `bellhop-ai` to a safe path or pass `--binary`."
+        )));
+    }
+    let needs_quoting = normalized.chars().any(|c| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '(' | ')'
+                    | '\''
+                    | '&'
+                    | ';'
+                    | '|'
+                    | '<'
+                    | '>'
+                    | '!'
+                    | '*'
+                    | '?'
+                    | '['
+                    | ']'
+                    | '{'
+                    | '}'
+            )
+    });
+    if needs_quoting {
+        Ok(format!("\"{normalized}\""))
+    } else {
+        Ok(normalized)
     }
 }
 
@@ -642,5 +704,193 @@ mod tests {
                 < relocated.find("exit 0").unwrap()
         );
         assert_eq!(relocated.matches("# BEGIN BELLHOP PRE-COMMIT").count(), 1);
+    }
+
+    #[test]
+    fn format_claude_command_binary_normalizes_windows_paths_and_rejects_unsafe_chars() {
+        let cases = [
+            (
+                r"C:\Users\Alice\.cargo\bin\bellhop-ai.exe",
+                "C:/Users/Alice/.cargo/bin/bellhop-ai.exe",
+            ),
+            (
+                r"C:\Program Files\Bellhop\bellhop-ai.exe",
+                "\"C:/Program Files/Bellhop/bellhop-ai.exe\"",
+            ),
+            (
+                r"C:\Program Files (x86)\Bellhop\bellhop-ai.exe",
+                "\"C:/Program Files (x86)/Bellhop/bellhop-ai.exe\"",
+            ),
+            (
+                r"C:\Tools(1)\bellhop-ai.exe",
+                "\"C:/Tools(1)/bellhop-ai.exe\"",
+            ),
+            (
+                r"\\?\C:\Users\Alice\.cargo\bin\bellhop-ai.exe",
+                "C:/Users/Alice/.cargo/bin/bellhop-ai.exe",
+            ),
+            (
+                r"\\?\UNC\server\share\bellhop-ai.exe",
+                "//server/share/bellhop-ai.exe",
+            ),
+            (
+                r"\\server\share\bellhop-ai.exe",
+                "//server/share/bellhop-ai.exe",
+            ),
+            (
+                r"C:\Users\RUNNER~1\bellhop-ai.exe",
+                "C:/Users/RUNNER~1/bellhop-ai.exe",
+            ),
+            ("/usr/local/bin/bellhop-ai", "/usr/local/bin/bellhop-ai"),
+            (
+                "/opt/my tools/bellhop-ai",
+                "\"/opt/my tools/bellhop-ai\"",
+            ),
+        ];
+
+        for (input, expected) in cases {
+            assert_eq!(
+                format_claude_command_binary(Path::new(input)).unwrap(),
+                expected,
+                "unexpected formatted command for {input}"
+            );
+        }
+
+        #[cfg(not(windows))]
+        assert_eq!(
+            format_claude_command_binary(Path::new(r"/opt/we\ird/bellhop-ai")).unwrap(),
+            r"/opt/we\ird/bellhop-ai"
+        );
+
+        for unsafe_path in [
+            r"C:\Users\a$b\bellhop-ai.exe",
+            r"C:\Users\a`b\bellhop-ai.exe",
+            "/opt/bad\"path/bellhop-ai",
+            "/opt/bad\npath/bellhop-ai",
+        ] {
+            assert!(
+                format_claude_command_binary(Path::new(unsafe_path)).is_err(),
+                "expected unsafe path error for {unsafe_path:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn install_hooks_claude_normalizes_windows_paths_for_all_events_and_upgrades_legacy() {
+        let repo = TempDir::new().unwrap();
+        let claude_path = repo.path().join(".claude/settings.local.json");
+        std::fs::create_dir_all(claude_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &claude_path,
+            serde_json::to_string_pretty(&json!({
+                "hooks": {
+                    "PreToolUse": [
+                        {
+                            "matcher": "Bash",
+                            "hooks": [{ "type": "command", "command": "echo custom" }]
+                        },
+                        {
+                            "matcher": "Bash",
+                            "hooks": [{ "type": "command", "command": r"C:\Users\Alice\.cargo\bin\bellhop-ai.exe hook claude pre-tool-use" }]
+                        }
+                    ]
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let opts = InstallHooksOptions {
+            repo: Some(repo.path().to_path_buf()),
+            harnesses: vec![HookHarness::Claude],
+            scope: HookInstallScope::Project,
+            binary_override: Some(PathBuf::from(r"C:\Users\Alice\.cargo\bin\bellhop-ai.exe")),
+            dry_run: false,
+        };
+
+        let first = install_hooks(&opts).unwrap();
+        assert!(first.configs[0].changed);
+
+        let claude_raw = std::fs::read_to_string(&claude_path).unwrap();
+        assert_eq!(
+            crate::waste::extract_bellhop_hook_binary(&claude_raw),
+            Some("C:/Users/Alice/.cargo/bin/bellhop-ai.exe".to_string())
+        );
+        let claude_json: Value = serde_json::from_str(&claude_raw).unwrap();
+        let pre_tool_use = claude_json["hooks"]["PreToolUse"].as_array().unwrap();
+        assert_eq!(pre_tool_use.len(), 2);
+        assert_eq!(pre_tool_use[0]["hooks"][0]["command"], "echo custom");
+
+        let expected_events = [
+            ("PreToolUse", "pre-tool-use"),
+            ("Stop", "stop"),
+            ("PreCompact", "pre-compact"),
+            ("SessionStart", "session-start"),
+        ];
+        for (event_key, cli_event) in expected_events {
+            let entries = claude_json["hooks"][event_key].as_array().unwrap();
+            let bellhop_entry = entries.last().unwrap();
+            let cmd = bellhop_entry["hooks"][0]["command"].as_str().unwrap();
+            assert_eq!(
+                cmd,
+                format!("C:/Users/Alice/.cargo/bin/bellhop-ai.exe hook claude {cli_event}")
+            );
+            assert!(!cmd.contains('\\'), "unexpected backslash in {cmd}");
+        }
+
+        // Second run with identical options must be a no-op.
+        let second = install_hooks(&opts).unwrap();
+        assert!(!second.configs[0].changed);
+
+        // Paths with spaces must be double-quoted and normalized across all Claude events.
+        let spaced_opts = InstallHooksOptions {
+            binary_override: Some(PathBuf::from(r"C:\Program Files\Bellhop\bellhop-ai.exe")),
+            ..opts
+        };
+        let spaced = install_hooks(&spaced_opts).unwrap();
+        assert!(spaced.configs[0].changed);
+
+        let spaced_raw = std::fs::read_to_string(&claude_path).unwrap();
+        assert_eq!(
+            crate::waste::extract_bellhop_hook_binary(&spaced_raw),
+            Some("C:/Program Files/Bellhop/bellhop-ai.exe".to_string())
+        );
+        let spaced_json: Value = serde_json::from_str(&spaced_raw).unwrap();
+        for (event_key, cli_event) in expected_events {
+            let entries = spaced_json["hooks"][event_key].as_array().unwrap();
+            let bellhop_entry = entries.last().unwrap();
+            let cmd = bellhop_entry["hooks"][0]["command"].as_str().unwrap();
+            assert_eq!(
+                cmd,
+                format!("\"C:/Program Files/Bellhop/bellhop-ai.exe\" hook claude {cli_event}")
+            );
+            assert!(!cmd.contains('\\'), "unexpected backslash in {cmd}");
+        }
+
+        // Codex and Agy hook commands must remain unchanged (preserving Codex trusted_hash).
+        let other_opts = InstallHooksOptions {
+            repo: Some(repo.path().to_path_buf()),
+            harnesses: vec![HookHarness::Codex, HookHarness::Agy],
+            scope: HookInstallScope::Project,
+            binary_override: Some(PathBuf::from(r"C:\Users\Alice\.cargo\bin\bellhop-ai.exe")),
+            dry_run: false,
+        };
+        install_hooks(&other_opts).unwrap();
+        let codex_json: Value = serde_json::from_str(
+            &std::fs::read_to_string(repo.path().join(".codex/hooks.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            codex_json["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
+            r"C:\Users\Alice\.cargo\bin\bellhop-ai.exe hook codex pre-tool-use"
+        );
+        let agy_json: Value = serde_json::from_str(
+            &std::fs::read_to_string(repo.path().join(".agents/hooks.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            agy_json["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
+            r"C:\Users\Alice\.cargo\bin\bellhop-ai.exe hook agy pre-tool-use"
+        );
     }
 }
