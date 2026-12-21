@@ -334,7 +334,7 @@ fn check_w07_hook_trust_drift(repo_root: &Path, out: &mut Vec<WasteWarning>) {
     }
 }
 
-fn extract_bellhop_hook_binary(text: &str) -> Option<String> {
+pub(crate) fn extract_bellhop_hook_binary(text: &str) -> Option<String> {
     let val: serde_json::Value = serde_json::from_str(text).ok()?;
     let hooks = val.get("hooks")?.as_object()?;
     for arr in hooks.values().filter_map(|v| v.as_array()) {
